@@ -1,8 +1,15 @@
 /**
  * Google Identity Services token client (web only).
  * Uses the implicit/token flow — no client_secret, suitable for a static SPA.
+ * In standalone PWA display mode, falls back to a full-page OAuth redirect when
+ * the GIS popup fails (common on installed PWAs).
  */
 import { GIS_SILENT_TIMEOUT_MS, withTimeout } from '../../lib/fetchWithTimeout';
+import {
+  beginGisRedirectLogin,
+  consumeGisRedirectResult,
+  shouldPreferGisRedirect,
+} from '../../lib/gisRedirectAuth';
 import { GOOGLE_SCOPES } from '../config';
 import { AuthExpiredError } from './errors';
 
@@ -102,10 +109,21 @@ export async function requestGisAccessToken(options: {
   /** Override prompt; defaults from interactive */
   prompt?: GisPromptMode;
 }): Promise<{ accessToken: string; expiresIn: number }> {
+  // Returning from a standalone redirect login
+  const redirected = consumeGisRedirectResult();
+  if (redirected?.accessToken) return redirected;
+
   // Dedupe concurrent renewals / reconnects into a single GIS popup/call.
   if (inFlightTokenRequest) return inFlightTokenRequest;
 
   const run = (async () => {
+    // Standalone PWA: prefer redirect for interactive sign-in (popups often blocked)
+    if (options.interactive && shouldPreferGisRedirect()) {
+      beginGisRedirectLogin(options.clientId, options.loginHint);
+      // Navigation away — never resolves in this page lifecycle
+      await new Promise(() => undefined);
+    }
+
     await loadGisScript();
     const oauth2 = getOauth2();
     const prompt: GisPromptMode =
@@ -159,6 +177,20 @@ export async function requestGisAccessToken(options: {
           settle(() => {
             const type = (error?.type || '').toLowerCase();
             const message = error?.message || type || 'Google sign-in failed';
+            if (
+              options.interactive &&
+              (type.includes('popup_closed') ||
+                type.includes('popup_failed') ||
+                /popup/i.test(message))
+            ) {
+              // Fall back to redirect when GIS popup fails
+              try {
+                beginGisRedirectLogin(options.clientId, options.loginHint);
+                return;
+              } catch {
+                /* fall through */
+              }
+            }
             if (!options.interactive || prompt === '' || type.includes('popup_closed') || type.includes('popup_failed')) {
               if (!options.interactive || prompt === '') {
                 reject(new AuthExpiredError('Session expired — tap to reconnect Google', true));
@@ -176,6 +208,14 @@ export async function requestGisAccessToken(options: {
           hint: options.loginHint || undefined,
         });
       } catch (e) {
+        if (options.interactive) {
+          try {
+            beginGisRedirectLogin(options.clientId, options.loginHint);
+            return;
+          } catch {
+            /* fall through */
+          }
+        }
         settle(() => reject(e instanceof Error ? e : new Error(String(e))));
       }
     });

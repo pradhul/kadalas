@@ -1,6 +1,6 @@
 {
   "name": "kadalas",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Kadalas — personal papers vault (Expo): Gmail scan, Google Drive storage, BYOK AI",
   "license": "MIT",
   "author": "Pradhul",
@@ -59,6 +59,7 @@
     "web": "expo start --web --port 43123",
     "web:export": "expo export --platform web",
     "build:web": "expo export --platform web && node scripts/prepare-web-dist.mjs",
+    "icons:pwa": "node scripts/generate-pwa-icons.mjs",
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "lint": "expo lint"

@@ -13,6 +13,7 @@ import {
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CategoryChip, CountTile, DocumentRow } from '../../components/design';
+import { PwaInstallHomeBanner } from '../../components/PwaBanners';
 import { Banner, BrandMark, Button, EmptyState, Screen } from '../../components/ui';
 import { colors, layout, radii, spacing, typography } from '../../constants/theme';
 import { useAuth } from '../../context/AuthContext';
@@ -83,6 +84,7 @@ export default function VaultHomeScreen() {
 
   const topChrome = (
     <View style={styles.topChrome} testID="home-top-chrome">
+      <PwaInstallHomeBanner />
       {!desktop ? (
         <View style={styles.headerTop}>
           <BrandMark />

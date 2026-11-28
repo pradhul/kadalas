@@ -1,6 +1,8 @@
-# Kadalas v0.2.2
+# Kadalas v0.2.3
 
-## Fix — missed Gmail documents
-First scan is a full mailbox (`in:anywhere`, no date limit), plus a known-important-docs pass (insurer domains / policy keywords / your vehicles) with related-email linking so policy PDFs pick up registration numbers from companion emails (e.g. New India Tata Nexon KL-12-P-2727).
+## Installable PWA
+Kadalas on the web is now installable: manifest + icons, production service worker (offline app shell), Install app / Home banner, and Google sign-in fallback for standalone mode.
 
-**158** tests. Bundle: `/opt/cursor/artifacts/kadalas.bundle`
+**Build:** `npm run build:web` → `dist/` (includes `_redirects`, `_headers`, stamped `sw.js`).
+
+Bundle: `/opt/cursor/artifacts/kadalas.bundle`

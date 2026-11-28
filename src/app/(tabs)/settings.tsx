@@ -13,6 +13,7 @@ import {
 import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { PwaInstallButton } from '../../components/PwaBanners';
 import { Banner, Button, Field, Screen, SectionTitle } from '../../components/ui';
 import { colors, radii, spacing, typography } from '../../constants/theme';
 import { useAuth } from '../../context/AuthContext';
@@ -167,6 +168,16 @@ export default function SettingsScreen() {
       <SafeAreaView style={styles.safe} edges={['top']}>
         <ScrollView contentContainerStyle={[styles.content, compact && styles.contentCompact]}>
           <SectionTitle title="Settings" subtitle="Account, AI providers, and storage mode." />
+
+          {Platform.OS === 'web' && width < 900 ? (
+            <View style={styles.card} testID="settings-pwa-card">
+              <Text style={styles.label}>App</Text>
+              <Text style={styles.meta}>Install Kadalas for a full-screen, home-screen experience.</Text>
+              <View style={{ marginTop: spacing.sm }}>
+                <PwaInstallButton />
+              </View>
+            </View>
+          ) : null}
 
           <View style={styles.card}>
             <Text style={styles.label}>Storage</Text>

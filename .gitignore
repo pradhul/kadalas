@@ -43,3 +43,4 @@ service-account*.json
 # generated native folders
 /ios
 /android
+public/sw.stamped-hint.txt

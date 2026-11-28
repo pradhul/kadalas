@@ -1,6 +1,7 @@
 import React, { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, usePathname } from 'expo-router';
+import { PwaInstallButton } from './PwaBanners';
 import { colors, layout, radii, spacing, typography } from '../constants/theme';
 import { useAuth } from '../context/AuthContext';
 import { useVault } from '../context/VaultContext';
@@ -104,6 +105,7 @@ export const DesktopSidebar = memo(function DesktopSidebar() {
             <Text style={styles.accountEmail}>Connect Google to open your vault</Text>
           </Pressable>
         )}
+        <PwaInstallButton compact />
       </View>
     </View>
   );

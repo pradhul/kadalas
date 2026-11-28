@@ -14,8 +14,10 @@ import {
 } from '@expo-google-fonts/inter';
 import * as SplashScreen from 'expo-splash-screen';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { PwaUpdateBanner } from '../components/PwaBanners';
 import { SessionBanner } from '../components/SessionBanner';
 import { AuthProvider } from '../context/AuthContext';
+import { PwaInstallProvider } from '../context/PwaInstallContext';
 import { VaultProvider } from '../context/VaultContext';
 import { colors } from '../constants/theme';
 
@@ -46,8 +48,10 @@ export default function RootLayout() {
     <ErrorBoundary onGoHome={() => router.replace('/')}>
       <AuthProvider>
         <VaultProvider>
+          <PwaInstallProvider>
           <StatusBar style="dark" />
           <View style={{ flex: 1, backgroundColor: colors.paper }}>
+            <PwaUpdateBanner />
             {/* Single global reconnect banner — not per-screen */}
             <SessionBanner />
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.paper } }}>
@@ -62,6 +66,7 @@ export default function RootLayout() {
               <Stack.Screen name="vehicle/[subjectKey]" options={{ headerShown: false }} />
             </Stack>
           </View>
+          </PwaInstallProvider>
         </VaultProvider>
       </AuthProvider>
     </ErrorBoundary>
