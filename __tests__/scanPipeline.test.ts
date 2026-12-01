@@ -7,6 +7,7 @@ import {
   pauseForQuota,
   resumeScan,
 } from '../src/lib/scanPipeline';
+import { SCAN_CURSOR_OVERLAP_SECONDS, toGmailAfterEpochSeconds } from '../src/lib/scanCursor';
 import { GmailAttachmentMeta } from '../src/services/gmail/types';
 import { ScanCandidate as DocCandidate } from '../src/types/document';
 
@@ -32,9 +33,11 @@ describe('scan pipeline', () => {
     expect(buildScanGmailQuery({ mode: 'full' })).not.toMatch(/after:/);
     expect(buildScanGmailQuery({ mode: 'lookback', lookbackDays: 30 })).toMatch(/after:/);
     expect(buildScanGmailQuery({ mode: 'lookback', lookbackDays: 30 })).toMatch(/in:anywhere/);
-    expect(
-      buildScanGmailQuery({ mode: 'incremental', sinceIso: '2026-01-15T00:00:00.000Z' }),
-    ).toMatch(/after:2026\/01\/15/);
+    const sinceIso = '2026-01-15T00:00:00.000Z';
+    const epoch = toGmailAfterEpochSeconds(sinceIso, SCAN_CURSOR_OVERLAP_SECONDS);
+    expect(buildScanGmailQuery({ mode: 'incremental', sinceIso })).toMatch(
+      new RegExp(`after:${epoch}(?:\\s|$)`),
+    );
   });
 
   it('ingests search pages and marks search done when no next page', () => {
