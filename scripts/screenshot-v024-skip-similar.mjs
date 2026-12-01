@@ -15,7 +15,7 @@ async function signIn(page) {
   const mock = page.getByText('Continue with mock Google');
   await mock.waitFor({ timeout: 30_000 });
   await mock.click();
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(2500);
 }
 
 async function seedReview(page) {
@@ -32,7 +32,7 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 await signIn(page);
 await seedReview(page);
 
-// Open Skip similar menu on expanded card
+// --- Skip similar menu ---
 const trigger = page.locator('[data-testid^="skip-similar-trigger-"]').first();
 await trigger.waitFor({ timeout: 15_000 });
 await trigger.click();
@@ -42,29 +42,29 @@ const menuPath = `${OUT}/v0.2.4-skip-similar-menu.png`;
 await page.screenshot({ path: menuPath, fullPage: false });
 console.log('wrote', menuPath);
 
-// Confirm skip similar to create a rule
 const confirm = page.getByTestId('skip-similar-confirm');
 if (await confirm.isVisible().catch(() => false)) {
   await confirm.click();
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(800);
 }
 
-// Settings → Skip rules
+// --- Settings Skip rules ---
 await page.goto(`${BASE}/(tabs)/settings`, { waitUntil: 'networkidle' });
 await page.getByTestId('settings-skip-rules').waitFor({ timeout: 15_000 });
-await page.waitForTimeout(400);
+await page.waitForTimeout(500);
 const rulesPath = `${OUT}/v0.2.4-skip-rules-settings.png`;
 await page.screenshot({ path: rulesPath, fullPage: false });
 console.log('wrote', rulesPath);
 
-// Also capture scan cursor info if available
+// --- Scan page: cursor + skipped remembered ---
 await page.goto(`${BASE}/(tabs)/scan`, { waitUntil: 'networkidle' });
-await page.waitForTimeout(600);
+await page.getByTestId('scan-cursor-info').waitFor({ timeout: 15_000 });
+await page.getByTestId('scan-skipped-remembered').waitFor({ timeout: 5000 });
+await page.waitForTimeout(500);
 const scanPath = `${OUT}/v0.2.4-scan-cursor.png`;
 await page.screenshot({ path: scanPath, fullPage: false });
 console.log('wrote', scanPath);
 
-// Copy into docs/screenshots
 for (const [src, name] of [
   [menuPath, 'screenshot-skip-similar-menu.png'],
   [rulesPath, 'screenshot-skip-rules.png'],

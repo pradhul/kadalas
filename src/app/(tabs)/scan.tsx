@@ -60,6 +60,7 @@ export default function ScanScreen() {
     scanEngineRunning,
     lastSyncedAt,
     reviewStats,
+    skippedAttachmentIds,
   } = useVault();
   const { reconnectGoogle, loading: authLoading, needsReconnect, session } = useAuth();
   const [lookback, setLookback] = useState('90');
@@ -144,13 +145,13 @@ export default function ScanScreen() {
 
           {hasPriorScan ? (
             <View style={{ gap: spacing.sm }} testID="scan-cursor-info">
-              <Text style={styles.meta}>
+              <Text style={styles.meta} testID="scan-cursor-label">
                 Last scan covered mail up to {formatScanCursorIst(readScanCursor(index))}. Default
                 next run is incremental (48h overlap).
               </Text>
-              {reviewStats?.skipped ? (
-                <Text style={styles.meta}>{reviewStats.skipped} skipped remembered</Text>
-              ) : null}
+              <Text style={styles.meta} testID="scan-skipped-remembered">
+                {skippedAttachmentIds?.length || reviewStats?.skipped || 0} skipped remembered
+              </Text>
               <Button
                 title="Rescan last 30 days"
                 variant="secondary"

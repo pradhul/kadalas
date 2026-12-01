@@ -9,6 +9,8 @@ export const MOCK_VAULT_INDEX: VaultIndex = {
   version: 1,
   vaultFolderId: 'mock_vault_root',
   lastScanAt: days(3),
+  scanCursorAt: days(3),
+  scanCursorRepaired: true,
   updatedAt: days(1),
   settings: { storageMode: 'gmail_index' },
   documents: [

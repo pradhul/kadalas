@@ -29,6 +29,17 @@ describe('categorisation', () => {
     ).toBe(true);
   });
 
+  it('rule-classifies health/medical lab reports', () => {
+    const result = classifyWithRules({
+      subject: 'Swathi Health Reports',
+      from: 'Clinic <reports@swathi.health>',
+      fileName: 'blood-test.pdf',
+      textExcerpt: 'Lab report blood test results attached',
+    });
+    expect(result.category).toBe('Health/Medical');
+    expect(result.isImportantDocument).toBe(true);
+  });
+
   it('rule-classifies vehicle insurance email', () => {
     const result = classifyWithRules({
       subject: 'GEICO policy renewal POL-12345',

@@ -70,6 +70,7 @@ export default function SettingsScreen() {
     skipRules,
     pauseSkipRule,
     removeSkipRule,
+    updateSkipRule,
     skippedAttachmentIds,
   } = useVault();
   const { width } = useWindowDimensions();
@@ -194,8 +195,9 @@ export default function SettingsScreen() {
                 rules={skipRules || []}
                 onPause={(id, paused) => void pauseSkipRule(id, paused)}
                 onRemove={(id, restore) => void removeSkipRule(id, restore)}
-                onViewSkipped={() => {
-                  openReviewSkippedFilter();
+                onEdit={(id, criteria) => void updateSkipRule(id, criteria)}
+                onViewSkipped={(id) => {
+                  openReviewSkippedFilter(id);
                 }}
               />
             </View>

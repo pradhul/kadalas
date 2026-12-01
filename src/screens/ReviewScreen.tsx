@@ -11,7 +11,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ConfidenceBadge } from '../components/design/badges';
 import { EmailPane } from '../components/design/EmailPane';
@@ -44,6 +44,7 @@ type ConfFilter = 'all' | 'high' | 'medium' | 'low';
 export default function ReviewScreen() {
   const { width } = useWindowDimensions();
   const desktop = width >= layout.desktopBreakpoint;
+  const params = useLocalSearchParams<{ showSkipped?: string; skipRuleId?: string }>();
   const {
     lastScanCandidates = [],
     documents = [],
@@ -61,7 +62,15 @@ export default function ReviewScreen() {
     storageMode = 'gmail_index',
   } = useVault();
 
-  const [showSkipped, setShowSkipped] = useState(false);
+  const [showSkipped, setShowSkipped] = useState(params.showSkipped === '1');
+  const [ruleFilterId, setRuleFilterId] = useState<string | null>(
+    typeof params.skipRuleId === 'string' ? params.skipRuleId : null,
+  );
+
+  useEffect(() => {
+    if (params.showSkipped === '1') setShowSkipped(true);
+    if (typeof params.skipRuleId === 'string') setRuleFilterId(params.skipRuleId);
+  }, [params.showSkipped, params.skipRuleId]);
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [confFilter, setConfFilter] = useState<ConfFilter>('all');
@@ -83,12 +92,15 @@ export default function ReviewScreen() {
       ? lastScanCandidates
       : lastScanCandidates.filter((c) => c && c.status !== 'rejected');
     let list = filterCandidatesByQuery(base, searchQuery);
+    if (showSkipped && ruleFilterId) {
+      list = list.filter((c) => c.status === 'rejected' && c.skipRuleId === ruleFilterId);
+    }
     if (confFilter !== 'all') {
       list = list.filter((c) => confidenceBand(c.classification?.confidence) === confFilter);
     }
     // Prefer higher reviewPriority (self-sent)
     return [...list].sort((a, b) => (b.reviewPriority || 0) - (a.reviewPriority || 0));
-  }, [lastScanCandidates, showSkipped, searchQuery, confFilter]);
+  }, [lastScanCandidates, showSkipped, searchQuery, confFilter, ruleFilterId]);
 
   const matchingPending = useMemo(() => pendingApprovable(visible), [visible]);
 

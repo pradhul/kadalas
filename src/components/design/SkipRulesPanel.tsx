@@ -1,22 +1,27 @@
 import React, { memo, useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { colors, radii, spacing, typography } from '../../constants/theme';
-import type { SkipRule } from '../../lib/skipRules';
+import type { SkipRule, SkipRuleCriteria } from '../../lib/skipRules';
+import { describeRule } from '../../lib/skipRules';
 import { Button } from '../ui';
 
 export const SkipRulesPanel = memo(function SkipRulesPanel({
   rules,
   onPause,
   onRemove,
+  onEdit,
   onViewSkipped,
 }: {
   rules: SkipRule[];
   onPause: (ruleId: string, paused: boolean) => void;
   onRemove: (ruleId: string, restoreSkipped: boolean) => void;
+  onEdit: (ruleId: string, criteria: SkipRuleCriteria) => void;
   onViewSkipped: (ruleId: string) => void;
 }) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<SkipRuleCriteria>({});
 
   const askRemove = (rule: SkipRule) => {
     const finish = (restore: boolean) => {
@@ -27,15 +32,16 @@ export const SkipRulesPanel = memo(function SkipRulesPanel({
       setConfirmId(rule.id);
       return;
     }
-    Alert.alert(
-      'Remove skip rule?',
-      'Also restore items this rule skipped?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Remove only', onPress: () => finish(false) },
-        { text: 'Remove & restore', style: 'destructive', onPress: () => finish(true) },
-      ],
-    );
+    Alert.alert('Remove skip rule?', 'Also restore items this rule skipped?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove only', onPress: () => finish(false) },
+      { text: 'Remove & restore', style: 'destructive', onPress: () => finish(true) },
+    ]);
+  };
+
+  const startEdit = (rule: SkipRule) => {
+    setEditId(rule.id);
+    setDraft({ ...rule.criteria });
   };
 
   if (!rules.length) {
@@ -64,21 +70,75 @@ export const SkipRulesPanel = memo(function SkipRulesPanel({
               variant="secondary"
               onPress={() => onPause(rule.id, !rule.paused)}
             />
-            <Button
-              title="View skipped"
-              variant="ghost"
-              onPress={() => onViewSkipped(rule.id)}
-            />
+            <Button title="Edit" variant="ghost" onPress={() => startEdit(rule)} />
+            <Button title="View skipped" variant="ghost" onPress={() => onViewSkipped(rule.id)} />
             <Button title="Remove" variant="ghost" onPress={() => askRemove(rule)} />
           </View>
+
+          {editId === rule.id ? (
+            <View style={styles.edit} testID="skip-rule-edit">
+              <Text style={styles.meta}>Edit criteria (leave blank to clear)</Text>
+              {(
+                [
+                  ['fromExact', 'Sender email'],
+                  ['fromDomain', 'Domain'],
+                  ['subjectPattern', 'Subject pattern'],
+                  ['filenamePattern', 'Filename pattern'],
+                  ['typeLabel', 'Type'],
+                ] as const
+              ).map(([key, label]) => (
+                <View key={key} style={styles.field}>
+                  <Text style={styles.fieldLabel}>{label}</Text>
+                  <TextInput
+                    value={(draft[key] as string) || ''}
+                    onChangeText={(v) =>
+                      setDraft((d) => {
+                        const next = { ...d };
+                        if (!v.trim()) delete next[key];
+                        else next[key] = v.trim();
+                        return next;
+                      })
+                    }
+                    placeholder={label}
+                    placeholderTextColor={colors.inkTertiary}
+                    style={styles.input}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                </View>
+              ))}
+              <Text style={styles.meta}>Preview: {describeRule(draft)}</Text>
+              <View style={styles.actions}>
+                <Button
+                  title="Save"
+                  onPress={() => {
+                    onEdit(rule.id, draft);
+                    setEditId(null);
+                  }}
+                />
+                <Button title="Cancel" variant="ghost" onPress={() => setEditId(null)} />
+              </View>
+            </View>
+          ) : null}
+
           {confirmId === rule.id ? (
             <View style={styles.confirm} testID="skip-rule-remove-confirm">
               <Text style={styles.meta}>Also restore skipped items?</Text>
               <View style={styles.actions}>
-                <Pressable onPress={() => { setConfirmId(null); onRemove(rule.id, false); }}>
+                <Pressable
+                  onPress={() => {
+                    setConfirmId(null);
+                    onRemove(rule.id, false);
+                  }}
+                >
                   <Text style={styles.link}>Remove only</Text>
                 </Pressable>
-                <Pressable onPress={() => { setConfirmId(null); onRemove(rule.id, true); }}>
+                <Pressable
+                  onPress={() => {
+                    setConfirmId(null);
+                    onRemove(rule.id, true);
+                  }}
+                >
                   <Text style={styles.linkDanger}>Remove & restore</Text>
                 </Pressable>
                 <Pressable onPress={() => setConfirmId(null)}>
@@ -94,8 +154,14 @@ export const SkipRulesPanel = memo(function SkipRulesPanel({
 });
 
 /** Helper for Settings → navigate to Review with skipped filter. */
-export function openReviewSkippedFilter() {
-  router.push('/(tabs)/review');
+export function openReviewSkippedFilter(ruleId?: string) {
+  router.push({
+    pathname: '/(tabs)/review',
+    params: {
+      showSkipped: '1',
+      ...(ruleId ? { skipRuleId: ruleId } : {}),
+    },
+  });
 }
 
 const styles = StyleSheet.create({
@@ -118,6 +184,25 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceMuted,
     borderRadius: radii.sm,
     gap: spacing.sm,
+  },
+  edit: {
+    marginTop: spacing.sm,
+    padding: spacing.sm,
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: radii.sm,
+    gap: spacing.sm,
+  },
+  field: { gap: 4 },
+  fieldLabel: { ...typography.caption, color: colors.inkMuted },
+  input: {
+    ...typography.body,
+    color: colors.ink,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    backgroundColor: colors.surface,
   },
   link: { ...typography.body, color: colors.primary },
   linkDanger: { ...typography.bodyStrong, color: colors.rose },

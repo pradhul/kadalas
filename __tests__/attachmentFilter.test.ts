@@ -67,6 +67,32 @@ describe('attachmentFilter decorations', () => {
     expect(shouldKeepAttachment(footer, dedupe)).toBe(false);
   });
 
+  it('keeps PDFs up to 25MB even when inline / decorative-looking names', () => {
+    expect(
+      evaluateAttachment({
+        fileName: 'report.pdf',
+        mimeType: 'application/pdf',
+        size: 2_000_000,
+        isInline: true,
+        contentId: 'x',
+      }).keep,
+    ).toBe(true);
+    expect(
+      evaluateAttachment({
+        fileName: 'footer.pdf',
+        mimeType: 'application/pdf',
+        size: 24 * 1024 * 1024,
+      }).keep,
+    ).toBe(true);
+    expect(
+      evaluateAttachment({
+        fileName: 'huge.pdf',
+        mimeType: 'application/pdf',
+        size: 26 * 1024 * 1024,
+      }).keep,
+    ).toBe(false);
+  });
+
   it('flags pending review decorations for auto-skip', () => {
     expect(
       isPendingDecorationCandidate({

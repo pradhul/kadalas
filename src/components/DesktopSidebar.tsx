@@ -52,7 +52,7 @@ export const DesktopSidebar = memo(function DesktopSidebar() {
         </View>
         <Text style={styles.brand}>Kadalas</Text>
         <View style={styles.ver}>
-          <Text style={styles.verText}>v0.2</Text>
+          <Text style={styles.verText}>v0.2.4</Text>
         </View>
       </View>
 
