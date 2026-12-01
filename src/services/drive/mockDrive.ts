@@ -202,8 +202,25 @@ export function createMockDriveService(): DriveService {
       saveState(memory);
     },
 
+    async saveReviewStateMerged(state) {
+      memory.reviewState = structuredClone(state);
+      saveState(memory);
+      return 'mock-review-state';
+    },
+
     async loadReviewState() {
       return memory.reviewState ? structuredClone(memory.reviewState) : null;
+    },
+
+    async loadAllReviewStates() {
+      if (!memory.reviewState) return [];
+      return [
+        {
+          id: 'mock-review-state',
+          modifiedTime: memory.reviewState.updatedAt || new Date().toISOString(),
+          state: structuredClone(memory.reviewState),
+        },
+      ];
     },
 
     async saveOrganizeUndo(state) {

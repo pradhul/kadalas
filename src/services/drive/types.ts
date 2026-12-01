@@ -40,6 +40,10 @@ export interface DriveService {
   /** Overwrite-only review queue + skipped ids (never trash). */
   saveReviewState(state: ReviewState): Promise<void>;
   loadReviewState(): Promise<ReviewState | null>;
+  /** List + read every review-state.json copy (drive.file may duplicate). Never delete. */
+  loadAllReviewStates?(): Promise<Array<{ id: string; modifiedTime: string; state: ReviewState }>>;
+  /** Overwrite preferred/newest copy only; returns file id. */
+  saveReviewStateMerged?(state: ReviewState, preferredId?: string | null): Promise<string>;
   /** Overwrite-only organize undo blob (never trash). */
   saveOrganizeUndo(state: OrganizeUndoState): Promise<void>;
   loadOrganizeUndo(): Promise<OrganizeUndoState | null>;

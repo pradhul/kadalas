@@ -2,7 +2,7 @@ import { shouldConsiderAttachment } from './categorisation';
 import { GmailAttachmentMeta } from '../services/gmail/types';
 
 export const RULE_TRIAGE_DOC_KEYWORDS =
-  /policy|statement|invoice|tax|passport|warranty|insurance|w-?2|renewal|bill|receipt|premium|certificate|payslip|salary|form\s?16|aadhaar|pan\b|e-?ticket|itinerary|booking|challan|registration/i;
+  /policy|statement|invoice|tax|passport|warranty|insurance|w-?2|renewal|bill|receipt|premium|certificate|payslip|salary|form\s?16|aadhaar|pan\b|e-?ticket|itinerary|booking|challan|registration|health\s*report|lab\s*report|blood\s*test|prescription|diagnostic|medical|hospital|discharge/i;
 
 export type RuleTriageDecision = {
   isLikelyImportant: boolean;

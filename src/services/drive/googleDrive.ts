@@ -355,38 +355,20 @@ export function createGoogleDriveService(): DriveService {
     },
 
     async saveReviewState(state) {
-      const s = await ensureStructure();
-      const existingId = await findNamedFile(s.vaultFolderId, REVIEW_STATE_FILENAME);
-      const body = JSON.stringify(state);
-      // Never trash/delete — create once, then overwrite in place.
-      if (!existingId) {
-        const form = buildMultipart(
-          { name: REVIEW_STATE_FILENAME, parents: [s.vaultFolderId], mimeType: 'application/json' },
-          body,
-          'application/json',
-        );
-        await driveFetch(`${UPLOAD}/files?uploadType=multipart&fields=id`, {
-          method: 'POST',
-          headers: { 'Content-Type': `multipart/related; boundary=${form.boundary}` },
-          body: form.body,
-        });
-        return;
-      }
-      await driveFetch(`${UPLOAD}/files/${existingId}?uploadType=media`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body,
-      });
+      await saveReviewStateMergedImpl(state, null, ensureStructure);
+    },
+
+    async saveReviewStateMerged(state, preferredId) {
+      return saveReviewStateMergedImpl(state, preferredId, ensureStructure);
     },
 
     async loadReviewState() {
-      const s = await ensureStructure();
-      const id = await findNamedFile(s.vaultFolderId, REVIEW_STATE_FILENAME);
-      if (!id) return null;
-      const res = await driveFetch(`${DRIVE}/files/${id}?alt=media`);
-      const parsed: unknown = await res.json();
-      if (parsed == null) return null;
-      return parsed as ReviewState;
+      const all = await loadAllReviewStatesImpl(ensureStructure);
+      return all[0]?.state ?? null;
+    },
+
+    async loadAllReviewStates() {
+      return loadAllReviewStatesImpl(ensureStructure);
     },
 
     async saveOrganizeUndo(state) {
@@ -425,14 +407,78 @@ export function createGoogleDriveService(): DriveService {
   };
 }
 
-async function findNamedFile(vaultFolderId: string, name: string): Promise<string | null> {
+async function saveReviewStateMergedImpl(
+  state: ReviewState,
+  preferredId: string | null | undefined,
+  ensureStructure: () => Promise<{ vaultFolderId: string; folderIdsByPath: Record<string, string> }>,
+): Promise<string> {
+  const s = await ensureStructure();
+  const listed = await listNamedFiles(s.vaultFolderId, REVIEW_STATE_FILENAME);
+  const body = JSON.stringify(state);
+  const target =
+    (preferredId && listed.some((f) => f.id === preferredId) && preferredId) ||
+    listed[0]?.id ||
+    null;
+  if (!target) {
+    const form = buildMultipart(
+      { name: REVIEW_STATE_FILENAME, parents: [s.vaultFolderId], mimeType: 'application/json' },
+      body,
+      'application/json',
+    );
+    const res = await driveFetch(`${UPLOAD}/files?uploadType=multipart&fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${form.boundary}` },
+      body: form.body,
+    });
+    const created = (await res.json()) as { id?: string };
+    return created.id || '';
+  }
+  await driveFetch(`${UPLOAD}/files/${target}?uploadType=media`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
+  return target;
+}
+
+async function loadAllReviewStatesImpl(
+  ensureStructure: () => Promise<{ vaultFolderId: string; folderIdsByPath: Record<string, string> }>,
+): Promise<Array<{ id: string; modifiedTime: string; state: ReviewState }>> {
+  const s = await ensureStructure();
+  const listed = await listNamedFiles(s.vaultFolderId, REVIEW_STATE_FILENAME);
+  const out: Array<{ id: string; modifiedTime: string; state: ReviewState }> = [];
+  for (const f of listed) {
+    try {
+      const res = await driveFetch(`${DRIVE}/files/${f.id}?alt=media`);
+      const parsed: unknown = await res.json();
+      if (parsed == null) continue;
+      out.push({ id: f.id, modifiedTime: f.modifiedTime, state: parsed as ReviewState });
+    } catch {
+      /* skip */
+    }
+  }
+  return out;
+}
+
+async function listNamedFiles(
+  vaultFolderId: string,
+  name: string,
+): Promise<Array<{ id: string; modifiedTime: string }>> {
   // Prefer newest when drive.file left duplicates — never delete the extras.
   const q = `name = '${name.replace(/'/g, "\\'")}' and '${vaultFolderId}' in parents and trashed = false`;
   const res = await driveFetch(
-    `${DRIVE}/files?q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&pageSize=10`,
+    `${DRIVE}/files?q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&pageSize=25`,
   );
-  const data = (await res.json()) as { files?: Array<{ id: string }> };
-  return data.files?.[0]?.id ?? null;
+  const data = (await res.json()) as { files?: Array<{ id: string; modifiedTime?: string }> };
+  return (data.files || []).map((f) => ({
+    id: f.id,
+    modifiedTime: f.modifiedTime || new Date(0).toISOString(),
+  }));
+}
+
+async function findNamedFile(vaultFolderId: string, name: string): Promise<string | null> {
+  const files = await listNamedFiles(vaultFolderId, name);
+  return files[0]?.id ?? null;
 }
 
 function buildMultipart(

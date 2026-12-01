@@ -14,6 +14,11 @@ import { ClassificationResult, ScanCandidate, VaultDocument } from '../types/doc
 import { enrichCandidateWithSubject, groupCandidatesBySubject } from './grouping';
 import { resolveSubjectKey, applySubjectToMetadata } from './subjectKey';
 import { ruleTriageOne } from './ruleTriage';
+import {
+  SCAN_CURSOR_OVERLAP_SECONDS,
+  toGmailAfterEpochSeconds,
+} from './scanCursor';
+import { isAttachmentSkipped, stableAttachmentKey } from './attachmentKey';
 
 export const DEFAULT_TRIAGE_BATCH_SIZE = 12;
 export const DEFAULT_GMAIL_PAGE_SIZE = 50;
@@ -23,6 +28,8 @@ export function buildScanGmailQuery(options: {
   mode: ScanMode;
   lookbackDays?: number;
   sinceIso?: string | null;
+  /** Override "now" for tests */
+  nowMs?: number;
 }): string {
   // in:anywhere — no category/tab limits (Primary/Updates/Promotions/Social/Forums)
   const base =
@@ -33,15 +40,16 @@ export function buildScanGmailQuery(options: {
     return base;
   }
 
-  const afterDate =
-    options.mode === 'incremental' && options.sinceIso
-      ? new Date(options.sinceIso)
-      : new Date(Date.now() - (options.lookbackDays ?? 90) * 24 * 60 * 60 * 1000);
+  // Epoch seconds — Gmail treats after:<unix> as absolute UTC, not Pacific midnight.
+  if (options.mode === 'incremental' && options.sinceIso) {
+    const epoch = toGmailAfterEpochSeconds(options.sinceIso, SCAN_CURSOR_OVERLAP_SECONDS);
+    return `${base} after:${epoch}`;
+  }
 
-  const y = afterDate.getUTCFullYear();
-  const m = String(afterDate.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(afterDate.getUTCDate()).padStart(2, '0');
-  return `${base} after:${y}/${m}/${d}`;
+  const now = options.nowMs ?? Date.now();
+  const lookbackDays = options.lookbackDays ?? 90;
+  const epoch = Math.floor(now / 1000) - lookbackDays * 24 * 60 * 60;
+  return `${base} after:${Math.max(0, epoch)}`;
 }
 
 export function createScanJob(options: {
@@ -90,8 +98,15 @@ export function passesRulePrefilter(
   });
 }
 
+/** Stable pipeline item id — partId or filename::size (never attachmentId alone). */
 export function itemIdForAttachment(att: GmailAttachmentMeta): string {
-  return `${att.messageId}::${att.attachmentId}`;
+  return stableAttachmentKey({
+    messageId: att.messageId,
+    partId: att.partId,
+    attachmentId: att.attachmentId,
+    filename: att.filename,
+    size: att.size,
+  });
 }
 
 /** Ingest a Gmail search page into scan state (stage: search → filter). */
@@ -105,6 +120,7 @@ export function ingestSearchPage(
   },
   nowIso: string = new Date().toISOString(),
   dedupe?: AttachmentDedupeSet,
+  skipKeys?: Set<string>,
 ): ScanJobState {
   const checked = state.stats.emailsChecked + (page.messagesInPage ?? page.attachments.length);
   // Gmail resultSizeEstimate often under-reports (~201) and resets every page — never shrink.
@@ -142,6 +158,24 @@ export function ingestSearchPage(
 
     const id = itemIdForAttachment(att);
     if (next.items[id]) continue;
+    // Overlap window: skip already skipped (stable keys + message-level)
+    if (
+      skipKeys &&
+      isAttachmentSkipped(
+        {
+          messageId: att.messageId,
+          partId: att.partId,
+          attachmentId: att.attachmentId,
+          filename: att.filename,
+          size: att.size,
+        },
+        skipKeys,
+      )
+    ) {
+      next.stats.filteredOut += 1;
+      next.items[id] = { id, attachment: att, status: 'filtered_out' };
+      continue;
+    }
 
     next.stats.attachmentsFound += 1;
     const keep = passesRulePrefilter(att, dedupe);
@@ -283,17 +317,28 @@ export function applyClassificationResult(
 
   const att = item.attachment;
   if (!att) return state;
-  const skipKey = `${att.messageId}::${att.attachmentId}`;
+  const skipKey = itemIdForAttachment(att);
   const skippedSet =
     enrichOptions.skippedAttachmentIds instanceof Set
       ? enrichOptions.skippedAttachmentIds
       : new Set(enrichOptions.skippedAttachmentIds ?? []);
-  const previouslySkipped = skippedSet.has(skipKey);
+  const previouslySkipped = isAttachmentSkipped(
+    {
+      messageId: att.messageId,
+      partId: att.partId,
+      attachmentId: att.attachmentId,
+      filename: att.filename,
+      size: att.size,
+    },
+    skippedSet,
+  );
 
   let candidate: ScanCandidate = {
     id: `cand_${itemId.replace(/[^a-zA-Z0-9]/g, '_')}`,
     gmailMessageId: att.messageId,
     gmailAttachmentId: att.attachmentId,
+    gmailPartId: att.partId,
+    stableKey: skipKey,
     subject: att.subject,
     from: att.from,
     date: att.date,

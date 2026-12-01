@@ -7,6 +7,7 @@ import { Banner, Button, Field, Screen, SectionTitle } from '../../components/ui
 import { colors, radii, spacing, typography } from '../../constants/theme';
 import { useAuth } from '../../context/AuthContext';
 import { useVault } from '../../context/VaultContext';
+import { formatScanCursorIst, readScanCursor } from '../../lib/scanCursor';
 import { estimateRemaining, getActiveStageLabel, isAuthPause } from '../../lib/scanPipeline';
 import { useMocks } from '../../services/config';
 import { getAuthTokens } from '../../services/secureStorage';
@@ -67,7 +68,7 @@ export default function ScanScreen() {
   const [tokenExpiresIn, setTokenExpiresIn] = useState<string>('—');
   const [copied, setCopied] = useState(false);
 
-  const hasPriorScan = Boolean(index?.lastScanAt);
+  const hasPriorScan = Boolean(index?.scanCursorAt || index?.lastScanAt);
   const active =
     scanJob &&
     !['idle', 'completed', 'cancelled'].includes(scanJob.stage) &&
@@ -142,10 +143,30 @@ export default function ScanScreen() {
           </Banner>
 
           {hasPriorScan ? (
-            <Text style={styles.meta}>
-              Last completed scan: {new Date(index!.lastScanAt!).toLocaleString()} — default next run is
-              incremental.
-            </Text>
+            <View style={{ gap: spacing.sm }} testID="scan-cursor-info">
+              <Text style={styles.meta}>
+                Last scan covered mail up to {formatScanCursorIst(readScanCursor(index))}. Default
+                next run is incremental (48h overlap).
+              </Text>
+              {reviewStats?.skipped ? (
+                <Text style={styles.meta}>{reviewStats.skipped} skipped remembered</Text>
+              ) : null}
+              <Button
+                title="Rescan last 30 days"
+                variant="secondary"
+                onPress={async () => {
+                  setError(null);
+                  setStarting(true);
+                  try {
+                    await startMailboxScan({ mode: 'lookback', lookbackDays: 30 });
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setStarting(false);
+                  }
+                }}
+              />
+            </View>
           ) : (
             <Field
               label="Lookback window (days) if not doing full mailbox"

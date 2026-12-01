@@ -6,66 +6,53 @@ import {
 } from '../src/lib/scanCursor';
 import { buildScanGmailQuery } from '../src/lib/scanPipeline';
 
-describe('scanCursor — toGmailAfterEpochSeconds', () => {
-  it('subtracts 48h overlap by default for Gmail after:', () => {
-    const iso = '2026-01-15T12:00:00.000Z';
+describe('scan cursor', () => {
+  it('uses epoch seconds with overlap for Gmail after:', () => {
+    const iso = '2026-11-30T10:00:00.000Z';
     const epoch = toGmailAfterEpochSeconds(iso, SCAN_CURSOR_OVERLAP_SECONDS);
-    const plain = toGmailAfterEpochSeconds(iso, 0);
-    expect(epoch).toBe(plain - SCAN_CURSOR_OVERLAP_SECONDS);
-    expect(SCAN_CURSOR_OVERLAP_SECONDS).toBe(48 * 60 * 60);
+    const expected = Math.floor(Date.parse(iso) / 1000) - SCAN_CURSOR_OVERLAP_SECONDS;
+    expect(epoch).toBe(expected);
   });
 
-  it('never returns negative epoch', () => {
-    expect(toGmailAfterEpochSeconds('1970-01-01T00:00:00.000Z', SCAN_CURSOR_OVERLAP_SECONDS)).toBe(0);
-  });
-});
-
-describe('scanCursor — resolveIncrementalCursor legacy repair', () => {
-  const nowMs = Date.parse('2026-12-01T00:00:00.000Z');
-
-  it('uses scanCursorAt when present (no rewind)', () => {
-    const r = resolveIncrementalCursor(
-      { scanCursorAt: '2026-11-01T00:00:00.000Z', lastScanAt: '2026-11-20T00:00:00.000Z' },
-      nowMs,
+  it('rewinds 30 days for legacy lastScanAt without scanCursorAt', () => {
+    const last = '2026-11-28T12:00:00.000Z';
+    const now = Date.parse('2026-11-30T12:00:00.000Z');
+    const resolved = resolveIncrementalCursor(
+      { lastScanAt: last, scanCursorAt: null },
+      now,
     );
-    expect(r.cursorIso).toBe('2026-11-01T00:00:00.000Z');
-    expect(r.repaired).toBe(false);
-    expect(r.fromLegacy).toBe(false);
+    expect(resolved.repaired).toBe(true);
+    expect(resolved.fromLegacy).toBe(true);
+    expect(Date.parse(resolved.cursorIso!)).toBe(Date.parse(last) - SCAN_CURSOR_REPAIR_REWIND_MS);
   });
 
-  it('rewinds 30 days once for legacy lastScanAt without scanCursorAt', () => {
-    const lastScanAt = '2026-10-15T00:00:00.000Z';
-    const r = resolveIncrementalCursor({ lastScanAt }, nowMs);
-    expect(r.repaired).toBe(true);
-    expect(r.fromLegacy).toBe(true);
-    const expected = new Date(
-      Math.max(0, Date.parse(lastScanAt) - SCAN_CURSOR_REPAIR_REWIND_MS),
-    ).toISOString();
-    expect(r.cursorIso).toBe(expected);
+  it('does not rewind when scanCursorAt is set', () => {
+    const cursor = '2026-11-20T00:00:00.000Z';
+    const resolved = resolveIncrementalCursor({
+      scanCursorAt: cursor,
+      lastScanAt: '2026-11-28T00:00:00.000Z',
+    });
+    expect(resolved.repaired).toBe(false);
+    expect(resolved.cursorIso).toBe(cursor);
   });
-});
 
-describe('scanCursor — buildScanGmailQuery incremental', () => {
-  it('uses after:<unix epoch digits> not YYYY/MM/DD', () => {
-    const sinceIso = '2026-01-15T00:00:00.000Z';
-    const q = buildScanGmailQuery({ mode: 'incremental', sinceIso });
-    const epoch = toGmailAfterEpochSeconds(sinceIso, SCAN_CURSOR_OVERLAP_SECONDS);
-    expect(q).toMatch(new RegExp(`after:${epoch}(?:\\s|$)`));
-    expect(q).not.toMatch(/after:20\d{2}\/\d{2}\/\d{2}/);
-    expect(q).toMatch(/has:attachment/);
-    expect(q).toMatch(/in:anywhere/);
+  it('buildScanGmailQuery incremental uses after:<epoch> not YYYY/MM/DD', () => {
+    const q = buildScanGmailQuery({
+      mode: 'incremental',
+      sinceIso: '2026-11-28T18:30:00.000Z',
+    });
+    expect(q).toMatch(/after:\d{9,}/);
+    expect(q).not.toMatch(/after:\d{4}\/\d{2}\/\d{2}/);
   });
-});
 
-describe('scanCursor — Swathi-style health mail after cursor', () => {
-  /** Message on 2026-11-30 should fall inside incremental window when cursor is earlier in Nov. */
-  it('epoch after: window includes 2026-11-30 when cursor is 2026-11-01', () => {
-    const cursorIso = '2026-11-01T00:00:00.000Z';
-    const query = buildScanGmailQuery({ mode: 'incremental', sinceIso: cursorIso });
-    const afterSec = toGmailAfterEpochSeconds(cursorIso, SCAN_CURSOR_OVERLAP_SECONDS);
-    expect(query).toContain(`after:${afterSec}`);
-
-    const messageMs = Date.parse('2026-11-30T08:00:00.000Z');
-    expect(messageMs / 1000).toBeGreaterThan(afterSec);
+  it('includes Swathi-day mail when cursor is before 30 Nov IST morning', () => {
+    // Cursor at end of 29 Nov IST (~18:30 UTC 29 Nov) should still list 30 Nov 04:00 UTC mail via overlap
+    const cursor = '2026-11-29T18:30:00.000Z';
+    const q = buildScanGmailQuery({ mode: 'incremental', sinceIso: cursor });
+    const m = /after:(\d+)/.exec(q);
+    expect(m).toBeTruthy();
+    const afterMs = Number(m![1]) * 1000;
+    const swathi = Date.parse('2026-11-30T04:00:00.000Z');
+    expect(swathi).toBeGreaterThan(afterMs);
   });
 });

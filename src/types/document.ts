@@ -6,6 +6,7 @@ export type VaultCategory =
   | 'Insurance/Health'
   | 'Insurance/Home'
   | 'Insurance/Life'
+  | 'Health/Medical'
   | 'Banking'
   | 'Tax'
   | 'Identity'
@@ -19,6 +20,7 @@ export const VAULT_CATEGORIES: VaultCategory[] = [
   'Insurance/Health',
   'Insurance/Home',
   'Insurance/Life',
+  'Health/Medical',
   'Banking',
   'Tax',
   'Identity',
@@ -88,6 +90,8 @@ export interface DocumentVersion {
   source: 'upload' | 'gmail' | 'sync';
   gmailMessageId?: string;
   gmailAttachmentId?: string;
+  /** Stable Gmail MIME partId when known. */
+  gmailPartId?: string;
   /** Sender captured at index time (gmail_index). */
   gmailFrom?: string;
   /** Email subject captured at index time. */
@@ -112,7 +116,17 @@ export interface VaultDocument {
 export interface VaultIndex {
   version: 1;
   vaultFolderId: string;
+  /**
+   * @deprecated Prefer scanCursorAt. Kept for older vaults / merge; never advance on Approve.
+   */
   lastScanAt: string | null;
+  /**
+   * Mailbox scan cursor: ISO time of the scan START when Gmail listing last finished.
+   * Approvals must never change this. Incremental queries use after:<epoch> with overlap.
+   */
+  scanCursorAt?: string | null;
+  /** True after one-time 30-day rewind of a legacy lastScanAt-derived cursor. */
+  scanCursorRepaired?: boolean;
   documents: VaultDocument[];
   updatedAt: string;
   /** User preferences stored in the tiny vault-index.json (overwrite only). */
@@ -161,6 +175,10 @@ export interface ScanCandidate {
   id: string;
   gmailMessageId: string;
   gmailAttachmentId: string;
+  /** Stable Gmail MIME partId when known. */
+  gmailPartId?: string;
+  /** Stable skip/dedupe key (partId or filename::size). */
+  stableKey?: string;
   subject: string;
   from: string;
   date: string;
@@ -198,6 +216,8 @@ export interface ScanCandidate {
    * Shown under Show skipped; user can restore.
    */
   skipReason?: string;
+  /** Skip-similar rule that caused this skip (if any). */
+  skipRuleId?: string;
   /** Cached Ask-AI detail for this review item. */
   aiDetail?: AiDetailSummary;
   /** User-corrected category before Approve. */

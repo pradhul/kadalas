@@ -8,6 +8,9 @@ export const DECORATION_SKIP_LABEL = 'Filtered: email decoration';
 /** Images at or below this size are dropped unless a strong document hint is present. */
 export const SMALL_IMAGE_MAX_BYTES = 50 * 1024;
 
+/** Real PDFs under this size must never be dropped by decoration/size heuristics. */
+export const PDF_KEEP_MAX_BYTES = 25 * 1024 * 1024;
+
 const DECORATION_NAME =
   /^(?:footer|header|logo|banner|icon|spacer|signature|social|tracking|pixel|badge|btn|button)[-_.0-9]*/i;
 
@@ -21,10 +24,10 @@ const OUTLOOK_INLINE = /^image\d{3,}\.(?:png|jpe?g|gif|bmp|webp)$/i;
 const NUMBERED_FOOTER = /^(?:footer|header|banner|logo)[-_]?\d+[-_]?\d*\.(?:png|jpe?g|gif|webp)$/i;
 
 const DOC_HINT_NAME =
-  /aadhaar|aadhar|\bpan\b|statement|policy|ticket|invoice|receipt|passport|licence|license|form[\s_-]?16|itr|payslip|salary|boarding|pnr|rc[\s_-]?book|insurance|premium|passbook|cheque|check/i;
+  /aadhaar|aadhar|\bpan\b|statement|policy|ticket|invoice|receipt|passport|licence|license|form[\s_-]?16|itr|payslip|salary|boarding|pnr|rc[\s_-]?book|insurance|premium|passbook|cheque|check|health[\s_-]?report|lab[\s_-]?report|blood[\s_-]?test|prescription|diagnostic|medical|hospital/i;
 
 const DOC_HINT_TEXT =
-  /aadhaar|aadhar|\bpan\b|statement|policy|ticket|invoice|receipt|passport|form\s*16|itr|payslip|boarding|insurance/i;
+  /aadhaar|aadhar|\bpan\b|statement|policy|ticket|invoice|receipt|passport|form\s*16|itr|payslip|boarding|insurance|health\s*report|lab\s*report|blood\s*test|prescription|diagnostic|medical|hospital/i;
 
 export type AttachmentFilterInput = {
   fileName?: string;
@@ -105,6 +108,7 @@ export function decorationFingerprint(input: AttachmentFilterInput): string {
 /**
  * Decide whether an attachment should enter triage / review.
  * Prefer PDFs; keep images only when meaningful (doc hint or large enough + not decorative).
+ * PDFs must never be dropped by decoration / inline / size heuristics (up to 25MB).
  */
 export function evaluateAttachment(input: AttachmentFilterInput): AttachmentFilterResult {
   const name = input.fileName || '';
@@ -112,6 +116,14 @@ export function evaluateAttachment(input: AttachmentFilterInput): AttachmentFilt
 
   if (!name && !input.mimeType) {
     return { keep: false, reason: 'empty attachment' };
+  }
+
+  // PDFs first — never apply image decoration heuristics to real PDFs
+  if (isPdf(input)) {
+    if (size > 0 && size > PDF_KEEP_MAX_BYTES) {
+      return { keep: false, reason: 'PDF larger than 25MB' };
+    }
+    return { keep: true };
   }
 
   if (/\.(gif|bmp|svg)$/i.test(name)) {
@@ -124,10 +136,6 @@ export function evaluateAttachment(input: AttachmentFilterInput): AttachmentFilt
 
   if (isDecorationFileName(name) && !hasStrongDocumentHint(input)) {
     return { keep: false, reason: DECORATION_SKIP_LABEL };
-  }
-
-  if (isPdf(input)) {
-    return { keep: true };
   }
 
   if (isImage(input)) {
@@ -149,6 +157,8 @@ export class AttachmentDedupeSet {
 
   /** Returns true if this fingerprint was already seen (should drop). */
   take(input: AttachmentFilterInput): boolean {
+    // Never cross-email-dedupe PDFs by name/size — each messageId::attachmentId is unique.
+    if (isPdf(input) && !input.contentHash) return false;
     // Only dedupe decoration-like or small images — real unique docs with same name are rare
     // but Aadhaar.jpg from different people should not collide on name alone without size match
     // for non-decoration. For decoration patterns OR small images, dedupe aggressively.

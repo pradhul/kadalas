@@ -2,6 +2,7 @@
 export const CATEGORY_GUIDANCE_TEXT = `Vault categories (pick exactly one):
 Insurance/Vehicle — motor policies, RC, PUC; OD / TP / comprehensive; insurers (Digit, HDFC Ergo, ICICI Lombard, Bajaj Allianz, etc.)
 Insurance/Health — health insurance, MediAssist, cashless, hospital bills tied to cover
+Health/Medical — medical reports, lab results, blood tests, prescriptions, discharge summaries (not insurance policies)
 Insurance/Home — home / property insurance
 Insurance/Life — life / term policies
 Banking — bank statements (SBI, HDFC, ICICI, Axis, Bank of Baroda, Kotak, etc.), passbooks, loan statements

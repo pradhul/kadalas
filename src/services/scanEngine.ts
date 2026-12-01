@@ -1,4 +1,5 @@
 import { AttachmentDedupeSet } from '../lib/attachmentFilter';
+import { isAttachmentSkipped } from '../lib/attachmentKey';
 import { classifyWithRules } from '../lib/categorisation';
 import { hashBytes } from '../lib/hash';
 import {
@@ -30,6 +31,12 @@ import {
   resumeScan,
   takeTriageBatch,
 } from '../lib/scanPipeline';
+import {
+  activeRules,
+  applyRulesToPending,
+  ruleMatchesCandidate,
+  SkipRule,
+} from '../lib/skipRules';
 import { ScanMode, ScanJobState } from '../types/scan';
 import { ScanCandidate, VaultIndex } from '../types/document';
 import { getAiService, ruleTriage } from './ai';
@@ -54,6 +61,11 @@ export class ScanEngine {
   private vaultDocuments: VaultIndex['documents'] = [];
   /** Gmail attachment keys the user previously skipped — never re-suggest. */
   private skippedAttachmentIds = new Set<string>();
+  /** Skip-similar rules (pre-triage + post-classify). */
+  private skipRules: SkipRule[] = [];
+  /** Fired once when primary + known-docs Gmail listing finishes (scan start ISO). */
+  private onGmailListingFinished: ((startedAtIso: string) => void | Promise<void>) | null = null;
+  private listingFinishedNotified = false;
   private stepsSincePersist = 0;
   private lastPersistAt = 0;
   /** Cross-email decoration fingerprint dedupe for the active job. */
@@ -152,6 +164,14 @@ export class ScanEngine {
     this.skippedAttachmentIds = new Set(ids);
   }
 
+  setSkipRules(rules: SkipRule[] | undefined | null): void {
+    this.skipRules = rules ? [...rules] : [];
+  }
+
+  getSkipRules(): SkipRule[] {
+    return this.skipRules;
+  }
+
   async start(options: {
     mode: ScanMode;
     lookbackDays?: number;
@@ -160,11 +180,16 @@ export class ScanEngine {
     /** In mock mode, force quota after N AI calls for demos */
     mockQuotaAfter?: number;
     skippedAttachmentIds?: Iterable<string>;
+    skipRules?: SkipRule[];
+    onGmailListingFinished?: (startedAtIso: string) => void | Promise<void>;
   }): Promise<void> {
     this.vaultDocuments = options.vaultIndex.documents;
     if (options.skippedAttachmentIds) {
       this.skippedAttachmentIds = new Set(options.skippedAttachmentIds);
     }
+    if (options.skipRules) this.skipRules = [...options.skipRules];
+    this.onGmailListingFinished = options.onGmailListingFinished ?? null;
+    this.listingFinishedNotified = false;
     if (options.mockQuotaAfter != null || useMocks()) {
       getAiService().__setMockQuotaFailAfter?.(options.mockQuotaAfter ?? 8);
     }
@@ -173,7 +198,7 @@ export class ScanEngine {
     const job = createScanJob({
       mode: options.mode,
       lookbackDays: options.lookbackDays,
-      sinceIso: options.sinceIso ?? options.vaultIndex.lastScanAt,
+      sinceIso: options.sinceIso ?? options.vaultIndex.scanCursorAt ?? options.vaultIndex.lastScanAt,
     });
     job.stage = 'search';
     job.knownDocsQueries = buildKnownDocsQueries({ vehicleRegistrations: vehicleRegs });
@@ -196,11 +221,19 @@ export class ScanEngine {
 
   async resume(
     vaultIndex: VaultIndex,
-    options?: { skippedAttachmentIds?: Iterable<string> },
+    options?: {
+      skippedAttachmentIds?: Iterable<string>;
+      skipRules?: SkipRule[];
+      onGmailListingFinished?: (startedAtIso: string) => void | Promise<void>;
+    },
   ): Promise<void> {
     this.vaultDocuments = vaultIndex.documents;
     if (options?.skippedAttachmentIds) {
       this.skippedAttachmentIds = new Set(options.skippedAttachmentIds);
+    }
+    if (options?.skipRules) this.skipRules = [...options.skipRules];
+    if (options?.onGmailListingFinished) {
+      this.onGmailListingFinished = options.onGmailListingFinished;
     }
     if (!this.state) await this.hydrate();
     if (!this.state) return;
@@ -309,6 +342,72 @@ export class ScanEngine {
     }
   }
 
+  private async notifyListingFinishedIfReady(): Promise<void> {
+    if (!this.state || this.listingFinishedNotified) return;
+    if (!this.state.gmailSearchDone || !this.state.knownDocsPassDone) return;
+    this.listingFinishedNotified = true;
+    const startedAt = this.state.createdAt;
+    this.note(`Gmail listing finished · cursor → ${startedAt}`);
+    try {
+      await this.onGmailListingFinished?.(startedAt);
+    } catch {
+      /* non-fatal */
+    }
+  }
+
+  /** Drop triage-queue items that match active pre-triage skip rules (no AI cost). */
+  private applyPreTriageRulesToQueue(state: ScanJobState): ScanJobState {
+    const rules = activeRules(this.skipRules).filter((r) => !r.criteria.typeLabel);
+    if (!rules.length || !state.triageQueue.length) return state;
+
+    const items = { ...state.items };
+    const keepQueue: string[] = [];
+    let filtered = 0;
+    for (const id of state.triageQueue) {
+      const item = items[id];
+      const att = item?.attachment;
+      if (!att) {
+        keepQueue.push(id);
+        continue;
+      }
+      const hit = rules.find((r) =>
+        ruleMatchesCandidate(r.criteria, {
+          from: att.from,
+          subject: att.subject,
+          fileName: att.filename,
+        }),
+      );
+      if (!hit) {
+        keepQueue.push(id);
+        continue;
+      }
+      filtered += 1;
+      items[id] = { ...item, status: 'filtered_out' };
+      // Track on rule for later candidate labeling when classify won't run
+      this.skipRules = this.skipRules.map((r) => {
+        if (r.id !== hit.id) return r;
+        const key = itemIdForAttachment(att);
+        return {
+          ...r,
+          skippedKeys: [...new Set([...(r.skippedKeys || []), key])],
+          skippedCount: [...new Set([...(r.skippedKeys || []), key])].length,
+          updatedAt: new Date().toISOString(),
+        };
+      });
+    }
+    if (!filtered) return state;
+    return {
+      ...state,
+      items,
+      triageQueue: keepQueue,
+      stats: {
+        ...state.stats,
+        filteredOut: (state.stats.filteredOut ?? 0) + filtered,
+        triageSkipped: (state.stats.triageSkipped ?? 0) + filtered,
+      },
+    };
+  }
+
   private async stepSearch(): Promise<void> {
     if (!this.state) return;
     const gmail = getGmailService();
@@ -321,7 +420,14 @@ export class ScanEngine {
         maxResults: useMocks() ? 40 : DEFAULT_GMAIL_PAGE_SIZE,
         pageToken: this.state.gmailPageToken,
       });
-      let next = ingestSearchPage(this.state, page, new Date().toISOString(), this.attachmentDedupe);
+      let next = ingestSearchPage(
+        this.state,
+        page,
+        new Date().toISOString(),
+        this.attachmentDedupe,
+        this.skippedAttachmentIds,
+      );
+      next = this.applyPreTriageRulesToQueue(next);
       if (useMocks() && next.stats.emailsChecked >= 100) {
         next = {
           ...next,
@@ -348,6 +454,8 @@ export class ScanEngine {
       await this.stepKnownDocsPass();
       return;
     }
+
+    await this.notifyListingFinishedIfReady();
 
     // Both passes done — advance
     const stage = this.state.triageQueue.length
@@ -412,7 +520,20 @@ export class ScanEngine {
       const key = attachmentDedupeKey(att.messageId, att.attachmentId);
       if (this.state!.items[itemIdForAttachment(att)]) return false;
       if (indexedKeys.has(key)) return false;
-      if (this.skippedAttachmentIds.has(key)) return false;
+      if (
+        isAttachmentSkipped(
+          {
+            messageId: att.messageId,
+            partId: att.partId,
+            attachmentId: att.attachmentId,
+            filename: att.filename,
+            size: att.size,
+          },
+          this.skippedAttachmentIds,
+        )
+      ) {
+        return false;
+      }
       return true;
     });
 
@@ -426,7 +547,9 @@ export class ScanEngine {
       },
       new Date().toISOString(),
       this.attachmentDedupe,
+      this.skippedAttachmentIds,
     );
+    next = this.applyPreTriageRulesToQueue(next);
 
     // Keep primary search marked done; advance known-docs pagination
     next = {
@@ -527,13 +650,18 @@ export class ScanEngine {
 
   private async stepTriage(): Promise<void> {
     if (!this.state) return;
-    const batch = takeTriageBatch(this.state, useMocks() ? 6 : DEFAULT_TRIAGE_BATCH_SIZE);
+    // Apply pre-triage skip rules before any AI call
+    const preFiltered = this.applyPreTriageRulesToQueue(this.state);
+    if (preFiltered !== this.state) {
+      this.emit(preFiltered);
+    }
+    const batch = takeTriageBatch(preFiltered, useMocks() ? 6 : DEFAULT_TRIAGE_BATCH_SIZE);
     if (!batch.length) {
       const next = {
-        ...this.state,
-        stage: this.state.classifyQueue.length
+        ...preFiltered,
+        stage: preFiltered.classifyQueue.length
           ? ('classify' as const)
-          : !this.state.gmailSearchDone
+          : !preFiltered.gmailSearchDone
             ? ('search' as const)
             : ('dedupe' as const),
         updatedAt: new Date().toISOString(),
@@ -572,8 +700,8 @@ export class ScanEngine {
       this.note(warning, { label: 'ai.triage', status: 'fallback' });
     }
     const next = {
-      ...applyTriageBatch(this.state, decisions),
-      lastWarning: warning ?? this.state.lastWarning ?? null,
+      ...applyTriageBatch(preFiltered, decisions),
+      lastWarning: warning ?? preFiltered.lastWarning ?? null,
       lastStepAt: new Date().toISOString(),
     };
     this.emit(next);
@@ -652,7 +780,7 @@ export class ScanEngine {
       );
     }
 
-    const next = applyClassificationResult(
+    let next = applyClassificationResult(
       this.state,
       itemId,
       classification,
@@ -661,6 +789,17 @@ export class ScanEngine {
       new Date().toISOString(),
       { allowDemoPlates: useMocks(), skippedAttachmentIds: this.skippedAttachmentIds },
     );
+
+    // Type (and combined) rules after classification
+    if (next.candidates.length && activeRules(this.skipRules).some((r) => r.criteria.typeLabel)) {
+      const applied = applyRulesToPending(next.candidates, this.skipRules, 'post_classify');
+      this.skipRules = applied.rules;
+      for (const key of applied.skippedNow) {
+        this.skippedAttachmentIds.add(key);
+      }
+      next = { ...next, candidates: applied.candidates };
+    }
+
     this.emit({ ...next, lastStepAt: new Date().toISOString() });
   }
 }

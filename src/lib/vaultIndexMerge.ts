@@ -1,4 +1,5 @@
 import { VaultDocument, VaultIndex } from '../types/document';
+import { maxIso } from './scanCursor';
 
 export type IndexFileMeta = {
   id: string;
@@ -43,6 +44,7 @@ export function mergeVaultIndexes(
       version: 1,
       vaultFolderId,
       lastScanAt: null,
+      scanCursorAt: null,
       documents: [],
       updatedAt: new Date().toISOString(),
       settings: { storageMode: 'gmail_index' },
@@ -51,6 +53,8 @@ export function mergeVaultIndexes(
 
   const byId = new Map<string, { doc: VaultDocument; score: number }>();
   let lastScanAt: string | null = null;
+  let scanCursorAt: string | null = null;
+  let scanCursorRepaired = false;
   let settings: VaultIndex['settings'] | undefined;
   let newestUpdated = 0;
 
@@ -61,11 +65,9 @@ export function mergeVaultIndexes(
       newestUpdated = idxUpdated;
       if (part.index.settings) settings = part.index.settings;
     }
-    if (part.index.lastScanAt) {
-      const t = Date.parse(part.index.lastScanAt) || 0;
-      const prev = lastScanAt ? Date.parse(lastScanAt) || 0 : 0;
-      if (t >= prev) lastScanAt = part.index.lastScanAt;
-    }
+    lastScanAt = maxIso(lastScanAt, part.index.lastScanAt);
+    scanCursorAt = maxIso(scanCursorAt, part.index.scanCursorAt);
+    if (part.index.scanCursorRepaired) scanCursorRepaired = true;
     for (const doc of part.index.documents || []) {
       const docScore = Date.parse(doc.updatedAt) || fileScore;
       const existing = byId.get(doc.id);
@@ -83,6 +85,8 @@ export function mergeVaultIndexes(
     version: 1,
     vaultFolderId: parts[0]?.index.vaultFolderId || vaultFolderId,
     lastScanAt,
+    scanCursorAt,
+    scanCursorRepaired: scanCursorRepaired || undefined,
     documents,
     updatedAt: new Date(Math.max(newestUpdated, Date.now())).toISOString(),
     settings: settings ?? { storageMode: 'gmail_index' },

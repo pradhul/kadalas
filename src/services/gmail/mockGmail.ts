@@ -20,6 +20,11 @@ function encodeBase64(value: string): string {
 }
 
 function parseAfter(query: string): Date | null {
+  // Prefer epoch seconds (timezone-safe): after:1732924800
+  const epoch = /after:(\d{9,})\b/i.exec(query);
+  if (epoch) {
+    return new Date(Number(epoch[1]) * 1000);
+  }
   const m = /after:(\d{4})\/(\d{2})\/(\d{2})/i.exec(query);
   if (!m) return null;
   return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));

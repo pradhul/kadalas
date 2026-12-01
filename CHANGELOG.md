@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-01
+
+### Fixed
+
+- **Incremental scan misses** (e.g. Swathi Health Reports, 30 Nov IST): Approvals no longer advance the mailbox cursor; new `scanCursorAt` is set only when Gmail listing finishes (value = scan start); Gmail queries use timezone-safe `after:<unix>` with a 48h overlap; one-time 30-day rewind for legacy `lastScanAt`-only vaults.
+- **Skipped items returning on rescan**: stable attachment keys (`messageId::part:<id>` / `messageId::file:<name>::<size>`); legacy keys migrated; skip filter in every scan mode (including known-docs).
+- **review-state.json overwrite**: union-merge local + all Drive copies with `restoredIds` tombstones; preferred file id; never delete Drive duplicates.
+
+### Added
+
+- **Skip similar** (Shift+S): sender / domain / subject pattern / filename pattern / type, combinable, live counts, optimistic bulk skip + Undo toast.
+- **Settings → Skip rules**: pause / edit path / remove (optional restore), View skipped; rules stored in review state (`paused` / `removedAt`).
+- Pre-triage rules before AI; type rules after classify; safety-net count for possibly important skips; Health/Medical category.
+
+### Changed
+
+- Version bump to **0.2.4**
+
 ## [0.2.3] - 2026-11-28
 
 ### Added
@@ -281,6 +299,7 @@ First public pre-release of **Kadalas** (*kadalas* — Malayalam for papers/docu
 - Drive `drive.file` only sees files this app creates (by design)
 - Web mock vault state uses `localStorage`; native mocks are in-memory for the process
 
+[0.2.4]: https://github.com/pradhul/kadalas/releases/tag/v0.2.4
 [0.2.3]: https://github.com/pradhul/kadalas/releases/tag/v0.2.3
 [0.2.2]: https://github.com/pradhul/kadalas/releases/tag/v0.2.2
 [0.2.1]: https://github.com/pradhul/kadalas/releases/tag/v0.2.1

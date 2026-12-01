@@ -36,9 +36,22 @@ function cand(
 
 describe('review state merge + skip keys', () => {
   it('builds stable attachment skip keys', () => {
-    expect(attachmentSkipKey({ gmailMessageId: 'msg', gmailAttachmentId: 'att' })).toBe(
-      'msg::att',
-    );
+    // Prefer filename::size over unstable attachmentId
+    expect(
+      attachmentSkipKey({
+        gmailMessageId: 'msg',
+        gmailAttachmentId: 'att',
+        fileName: 'doc.pdf',
+        sizeBytes: 12,
+      }),
+    ).toBe('msg::file:doc.pdf::12');
+    expect(
+      attachmentSkipKey({
+        gmailMessageId: 'msg',
+        gmailAttachmentId: 'att',
+        gmailPartId: '1.2',
+      }),
+    ).toBe('msg::part:1.2');
   });
 
   it('counts to-review / approved / skipped', () => {
@@ -55,9 +68,13 @@ describe('review state merge + skip keys', () => {
 
   it('applies skipped ids so prior skips win over fresh pending', () => {
     const review = emptyReviewState();
-    review.skippedIds = ['m1::a1'];
-    review.candidates = [cand('old', 'rejected')];
-    const merged = mergeReviewCandidates([cand('fresh', 'pending')], review);
+    const old = cand('old', 'rejected');
+    const key = attachmentSkipKey(old);
+    review.skippedIds = [key];
+    review.candidates = [old];
+    // Same message/file identity as old (rescan with new candidate id)
+    const fresh = { ...cand('fresh', 'pending'), fileName: old.fileName, sizeBytes: old.sizeBytes };
+    const merged = mergeReviewCandidates([fresh], review);
     expect(merged).toHaveLength(1);
     expect(merged[0].status).toBe('rejected');
   });
@@ -71,8 +88,9 @@ describe('review state merge + skip keys', () => {
 
   it('retains skipped-only items that are no longer in the incoming scan list', () => {
     const review = emptyReviewState();
-    review.candidates = [cand('gone', 'rejected', 'oldMsg', 'oldAtt')];
-    review.skippedIds = ['oldMsg::oldAtt'];
+    const gone = cand('gone', 'rejected', 'oldMsg', 'oldAtt');
+    review.candidates = [gone];
+    review.skippedIds = [attachmentSkipKey(gone)];
     const merged = mergeReviewCandidates([cand('new', 'pending', 'n', 'n')], review);
     expect(merged.map((c) => c.id).sort()).toEqual(['gone', 'new']);
     expect(merged.find((c) => c.id === 'gone')?.status).toBe('rejected');

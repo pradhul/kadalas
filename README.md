@@ -1,6 +1,8 @@
 # Kadalas
 
-**v0.2.3 (pre-release)** — *kadalas* (Malayalam for papers/documents). A self-contained personal document vault built with **Expo (React Native + TypeScript + Expo Router)**. One codebase runs on **iOS, Android, and web**. Installable PWA on Netlify with offline app shell.
+**v0.2.4 (pre-release)** — *kadalas* (Malayalam for papers/documents). A self-contained personal document vault built with **Expo (React Native + TypeScript + Expo Router)**. One codebase runs on **iOS, Android, and web**. Installable PWA on Netlify with offline app shell.
+
+**v0.2.4** fixes incremental scan misses (timezone-safe `after:<epoch>` + independent `scanCursorAt`), stable skip keys so skipped items stay skipped across rescans, union-merge of `review-state.json`, and **Skip similar** rules (sender / domain / subject / filename / type) with Settings management. Never deletes Gmail or Drive mail.
 
 There is **no app-owned backend or database**:
 
@@ -23,11 +25,17 @@ By default the app runs in **mock mode** so you can exercise every screen withou
 - **Vehicle OD/TP coverage slots** — package vs Standalone OD vs Liability Only / Act Only; long-term TP + annual OD; vehicle cover view
 - **My documents (Home)** — lists every approved entry from `vault-index.json` (Gmail pointer, Drive copy, or on-device), grouped by category with search + filter chips; dashboard counts for documents / to review / expiring
 - **Browse / search / expiring** — folders, vehicles list, metadata search, per-slot expiry gaps
-- **Settings** — free-tier key helpers (Gemini / OpenRouter / Groq), paid OpenAI & Anthropic, **Test key**, mobile-friendly paste field
+- **Settings** — free-tier key helpers (Gemini / OpenRouter / Groq), paid OpenAI & Anthropic, **Test key**, mobile-friendly paste field, **Skip rules**
+- **Skip similar** — Shift+S on Review: skip by sender, domain, subject/filename pattern, or type (combinable); undo toast; rules sync in `review-state.json`
+- **Stable skips + scan cursor** — skipped attachments stay skipped across rescans; incremental scans use timezone-safe `after:<epoch>` with a cursor that Approvals never advance
 
 | Scan progress | Quota pause | Grouped review |
 | --- | --- | --- |
 | ![progress](docs/screenshots/screenshot-scan-progress.png) | ![paused](docs/screenshots/screenshot-scan-paused.png) | ![review](docs/screenshots/screenshot-scan-review.png) |
+
+| Skip similar menu | Skip rules (Settings) |
+| --- | --- |
+| ![skip similar](docs/screenshots/screenshot-skip-similar-menu.png) | ![skip rules](docs/screenshots/screenshot-skip-rules.png) |
 
 ![Vehicle cover (OD + TP slots)](docs/screenshots/screenshot-vehicle-cover.png)
 

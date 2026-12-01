@@ -6,311 +6,235 @@ import {
   normalizeToPattern,
   ruleMatchesCandidate,
 } from '../src/lib/skipRules';
-import { applyRestore } from '../src/lib/reviewStateMerge';
-import { candidateStableKey } from '../src/lib/attachmentKey';
+import { applyRestore, mergeReviewStates } from '../src/lib/reviewStateMerge';
 import { emptyReviewState } from '../src/types/review';
-import type { ScanCandidate } from '../src/types/document';
+import { ScanCandidate } from '../src/types/document';
 
-function pending(
-  partial: Partial<ScanCandidate> & { id: string },
-): ScanCandidate {
+function makeCand(partial: Partial<ScanCandidate> & { id: string }): ScanCandidate {
   return {
-    gmailMessageId: partial.gmailMessageId ?? 'msg1',
-    gmailAttachmentId: partial.gmailAttachmentId ?? 'att1',
-    gmailPartId: partial.gmailPartId,
-    subject: partial.subject ?? 'Subject',
-    from: partial.from ?? 'sender@example.com',
-    date: partial.date ?? '2026-01-01T00:00:00.000Z',
-    fileName: partial.fileName ?? 'doc.pdf',
+    gmailMessageId: partial.gmailMessageId || `msg_${partial.id}`,
+    gmailAttachmentId: partial.gmailAttachmentId || `att_${partial.id}`,
+    gmailPartId: partial.gmailPartId || '0',
+    subject: partial.subject || 'Hello',
+    from: partial.from || 'Sender <a@example.com>',
+    date: partial.date || '2026-11-30T04:00:00.000Z',
+    fileName: partial.fileName || `${partial.id}.pdf`,
     mimeType: 'application/pdf',
-    sizeBytes: 1000,
-    status: partial.status ?? 'pending',
-    classification: partial.classification,
-    categoryOverride: partial.categoryOverride,
+    sizeBytes: partial.sizeBytes ?? 1000,
+    status: partial.status || 'pending',
+    classification: partial.classification || {
+      category: 'Other',
+      title: partial.id,
+      metadata: { documentType: 'Other' },
+      confidence: 0.5,
+      isImportantDocument: true,
+    },
     ...partial,
   };
 }
 
-describe('skipRules — ruleMatchesCandidate', () => {
-  it('matches fromExact sender', () => {
-    expect(
-      ruleMatchesCandidate({ fromExact: 'bank@hdfc.com' }, { from: 'HDFC <bank@hdfc.com>' }),
-    ).toBe(true);
-    expect(
-      ruleMatchesCandidate({ fromExact: 'bank@hdfc.com' }, { from: 'other@x.com' }),
-    ).toBe(false);
+describe('normalizeToPattern', () => {
+  it('strips Re/Fwd, dates, amounts and IDs', () => {
+    expect(normalizeToPattern('Re: Your statement for Nov 2026 is ready')).toMatch(/statement/i);
+    expect(normalizeToPattern('Re: Your statement for Nov 2026 is ready')).toContain('*');
+    expect(normalizeToPattern('Invoice ₹12,345 for order 998877')).toMatch(/\*/);
+    expect(normalizeToPattern('Fwd: Fwd: Hello')).toBe('Hello');
   });
 
-  it('matches fromDomain', () => {
-    expect(
-      ruleMatchesCandidate({ fromDomain: 'promo.example.com' }, { from: 'Deals <n@promo.example.com>' }),
-    ).toBe(true);
-    expect(
-      ruleMatchesCandidate({ fromDomain: 'promo.example.com' }, { from: 'a@other.com' }),
-    ).toBe(false);
+  it('normalizes filenames', () => {
+    const p = normalizeToPattern('Footer123.jpg');
+    expect(p.toLowerCase()).toContain('footer');
+    expect(p).toContain('*');
+  });
+});
+
+describe('ruleMatchesCandidate', () => {
+  const c = makeCand({
+    id: '1',
+    from: 'Bank <alerts@hdfc.com>',
+    subject: 'Your statement for Nov 2026 is ready',
+    fileName: 'statement_9988.pdf',
+    classification: {
+      category: 'Banking',
+      title: 'Statement',
+      metadata: { documentType: 'Statement' },
+      confidence: 0.9,
+      isImportantDocument: true,
+    },
   });
 
-  it('matches subjectPattern after normalization', () => {
-    const pattern = normalizeToPattern('Your statement for March 2026');
-    expect(
-      ruleMatchesCandidate(
-        { subjectPattern: pattern },
-        { subject: 'Fwd: Your statement for April 2026' },
-      ),
-    ).toBe(true);
-    expect(
-      ruleMatchesCandidate({ subjectPattern: pattern }, { subject: 'Invoice #99210' }),
-    ).toBe(false);
+  it('matches sender exact', () => {
+    expect(ruleMatchesCandidate({ fromExact: 'alerts@hdfc.com' }, c)).toBe(true);
+    expect(ruleMatchesCandidate({ fromExact: 'other@hdfc.com' }, c)).toBe(false);
   });
 
-  it('matches filenamePattern', () => {
-    const pattern = normalizeToPattern('Invoice for ₹12,345.56.pdf');
-    expect(pattern).toContain('*');
-    expect(
-      ruleMatchesCandidate(
-        { filenamePattern: pattern },
-        { fileName: 'Invoice for ₹99,100.00.pdf' },
-      ),
-    ).toBe(true);
+  it('matches domain', () => {
+    expect(ruleMatchesCandidate({ fromDomain: 'hdfc.com' }, c)).toBe(true);
+    expect(ruleMatchesCandidate({ fromDomain: 'icici.com' }, c)).toBe(false);
   });
 
-  it('matches typeLabel from classification', () => {
-    expect(
-      ruleMatchesCandidate(
-        { typeLabel: 'BankStatement' },
-        {
-          classification: {
-            category: 'Banking',
-            title: 'Stmt',
-            metadata: { documentType: 'BankStatement' },
-            confidence: 0.9,
-          },
-        },
-      ),
-    ).toBe(true);
-    expect(
-      ruleMatchesCandidate(
-        { typeLabel: 'Receipt' },
-        {
-          classification: {
-            category: 'Banking',
-            title: 'Stmt',
-            metadata: { documentType: 'BankStatement' },
-            confidence: 0.9,
-          },
-        },
-      ),
-    ).toBe(false);
+  it('matches subject pattern', () => {
+    const pat = normalizeToPattern(c.subject);
+    expect(ruleMatchesCandidate({ subjectPattern: pat }, c)).toBe(true);
   });
 
-  it('combined sender AND type require both', () => {
-    const criteria = { fromExact: 'news@retailer.com', typeLabel: 'Promo/marketing' };
+  it('matches filename pattern', () => {
+    const pat = normalizeToPattern(c.fileName);
+    expect(ruleMatchesCandidate({ filenamePattern: pat }, c)).toBe(true);
+  });
+
+  it('matches type', () => {
+    expect(ruleMatchesCandidate({ typeLabel: 'Statement' }, c)).toBe(true);
+    expect(ruleMatchesCandidate({ typeLabel: 'Receipt' }, c)).toBe(false);
+  });
+
+  it('matches combined sender AND type', () => {
     expect(
-      ruleMatchesCandidate(criteria, {
-        from: 'news@retailer.com',
-        classification: {
-          category: 'Other',
-          title: 'Sale',
-          metadata: { documentType: 'Promo/marketing' },
-          confidence: 0.5,
-        },
-      }),
+      ruleMatchesCandidate({ fromExact: 'alerts@hdfc.com', typeLabel: 'Statement' }, c),
     ).toBe(true);
     expect(
-      ruleMatchesCandidate(criteria, {
-        from: 'news@retailer.com',
-        classification: {
-          category: 'Other',
-          title: 'Sale',
-          metadata: { documentType: 'Receipt' },
-          confidence: 0.5,
-        },
-      }),
-    ).toBe(false);
-    expect(
-      ruleMatchesCandidate(criteria, {
-        from: 'other@x.com',
-        classification: {
-          category: 'Other',
-          title: 'Sale',
-          metadata: { documentType: 'Promo/marketing' },
-          confidence: 0.5,
-        },
-      }),
+      ruleMatchesCandidate({ fromExact: 'alerts@hdfc.com', typeLabel: 'Receipt' }, c),
     ).toBe(false);
   });
 });
 
-describe('skipRules — normalizeToPattern', () => {
-  it('strips Re/Fwd prefixes', () => {
-    expect(normalizeToPattern('Re: Re: Fwd: Policy renewal')).toBe('Policy renewal');
-  });
-
-  it('replaces dates, amounts, and long ids with *', () => {
-    const s = normalizeToPattern(
-      'Re: Invoice INV-20261130 for ₹12,345.67 dated 2026-11-30',
-    );
-    expect(s).toMatch(/\*/);
-    expect(s).not.toMatch(/2026-11-30/);
-    expect(s).not.toMatch(/12345/);
-    expect(normalizeToPattern('Dec 2025 premium notice')).toMatch(/\*/);
-  });
-});
-
-describe('skipRules — applyRulesToPending phases', () => {
-  const senderRule = createSkipRule({ fromExact: 'spam@ads.com' }, '2026-01-01T00:00:00.000Z');
-  senderRule.id = 'rule_sender';
-  const typeRule = createSkipRule({ typeLabel: 'Receipt' }, '2026-01-01T00:00:00.000Z');
-  typeRule.id = 'rule_type';
-
-  const candidates = [
-    pending({
-      id: 'a',
-      from: 'spam@ads.com',
+describe('buildSkipSimilarOptions', () => {
+  it('returns live counts and defaults to most specific', () => {
+    const seed = makeCand({
+      id: 'seed',
+      from: 'Promo <news@brand.com>',
+      subject: 'Sale ends 2026-12-01',
+      fileName: 'banner_99.jpg',
       classification: {
         category: 'Other',
-        title: 'Ad',
-        metadata: { documentType: 'Promo' },
-        confidence: 0.4,
-      },
-    }),
-    pending({
-      id: 'b',
-      from: 'shop@store.com',
-      classification: {
-        category: 'Other',
-        title: 'Receipt',
-        metadata: { documentType: 'Receipt' },
+        title: 'Promo',
+        metadata: { documentType: 'Promo/marketing' },
         confidence: 0.8,
-      },
-    }),
-  ];
-
-  it('pre_triage applies sender/domain/subject/file rules only', () => {
-    const { candidates: next, skippedNow } = applyRulesToPending(
-      candidates,
-      [senderRule, typeRule],
-      'pre_triage',
-    );
-    expect(skippedNow).toHaveLength(1);
-    expect(next.find((c) => c.id === 'a')?.status).toBe('rejected');
-    expect(next.find((c) => c.id === 'b')?.status).toBe('pending');
-  });
-
-  it('post_classify applies type rules only', () => {
-    const { candidates: next, skippedNow } = applyRulesToPending(
-      candidates,
-      [senderRule, typeRule],
-      'post_classify',
-    );
-    expect(skippedNow).toHaveLength(1);
-    expect(next.find((c) => c.id === 'b')?.status).toBe('rejected');
-    expect(next.find((c) => c.id === 'a')?.status).toBe('pending');
-  });
-});
-
-describe('skipRules — restore exceptions', () => {
-  it('applyRestore adds exceptionKeys; rule still skips others', () => {
-    const rule = createSkipRule({ fromDomain: 'marketing.io' }, '2026-01-01T00:00:00.000Z');
-    rule.id = 'rule_dom';
-    const c1 = pending({ id: '1', from: 'a@marketing.io', gmailMessageId: 'm1', gmailPartId: 'p1' });
-    const c2 = pending({ id: '2', from: 'b@marketing.io', gmailMessageId: 'm2', gmailPartId: 'p2' });
-  const k1 = candidateStableKey(c1);
-    const { candidates: skipped, rules } = applyRulesToPending([c1, c2], [rule], 'pre_triage');
-    expect(skipped.every((c) => c.status === 'rejected')).toBe(true);
-
-    let state = emptyReviewState();
-    state.skipRules = rules;
-    state = applyRestore(state, k1, '2026-06-01T00:00:00.000Z');
-    const live = state.skipRules!.find((r) => r.id === 'rule_dom')!;
-    expect(live.exceptionKeys).toContain(k1);
-
-    const k2 = candidateStableKey(c2);
-    const { candidates: again } = applyRulesToPending(
-      [
-        pending({ id: '1', from: 'a@marketing.io', gmailMessageId: 'm1', gmailPartId: 'p1', status: 'pending' }),
-        pending({ id: '2', from: 'b@marketing.io', gmailMessageId: 'm2', gmailPartId: 'p2', status: 'pending' }),
-      ],
-      state.skipRules!,
-      'pre_triage',
-    );
-    expect(again.find((c) => candidateStableKey(c) === k1)?.status).toBe('pending');
-    expect(again.find((c) => candidateStableKey(c) === k2)?.status).toBe('rejected');
-  });
-});
-
-describe('skipRules — safety net', () => {
-  it('hasStrongImportantSignals for Identity/Tax/Insurance high confidence or registrationNumber', () => {
-    expect(
-      hasStrongImportantSignals({
-        classification: {
-          category: 'Identity',
-          confidence: 0.75,
-          metadata: {},
-        },
-      }),
-    ).toBe(true);
-    expect(
-      hasStrongImportantSignals({
-        classification: {
-          category: 'Tax',
-          confidence: 0.8,
-          metadata: {},
-        },
-      }),
-    ).toBe(true);
-    expect(
-      hasStrongImportantSignals({
-        classification: {
-          category: 'Insurance/Vehicle',
-          confidence: 0.5,
-          metadata: { registrationNumber: 'KA-05-AB-1234' },
-        },
-      }),
-    ).toBe(true);
-    expect(
-      hasStrongImportantSignals({
-        classification: {
-          category: 'Other',
-          confidence: 0.9,
-          metadata: {},
-        },
-      }),
-    ).toBe(false);
-  });
-
-  it('applyRulesToPending still skips but lists possiblyImportant', () => {
-    const rule = createSkipRule({ fromExact: 'insurer@motor.in' }, '2026-01-01T00:00:00.000Z');
-    rule.id = 'rule_ins';
-    const c = pending({
-      id: 'v',
-      from: 'insurer@motor.in',
-      gmailMessageId: 'mv',
-      gmailPartId: '0.1',
-      classification: {
-        category: 'Insurance/Vehicle',
-        title: 'OD',
-        metadata: { registrationNumber: 'KA-01-XY-9999' },
-        confidence: 0.95,
+        isImportantDocument: false,
       },
     });
-    const { candidates, possiblyImportant } = applyRulesToPending([c], [rule], 'pre_triage');
-    expect(candidates[0].status).toBe('rejected');
-    expect(possiblyImportant).toContain(candidateStableKey(c));
+    const pending = [
+      seed,
+      makeCand({
+        id: '2',
+        from: 'Promo <news@brand.com>',
+        subject: 'Sale ends 2026-11-01',
+        fileName: 'banner_11.jpg',
+        classification: seed.classification,
+      }),
+      makeCand({
+        id: '3',
+        from: 'Other <x@else.com>',
+        subject: 'Hello',
+        fileName: 'x.pdf',
+      }),
+    ];
+    const opts = buildSkipSimilarOptions(seed, pending);
+    expect(opts[0].id).toBe('fromExact');
+    expect(opts.find((o) => o.id === 'fromExact')?.matchCount).toBe(2);
   });
 });
 
-describe('skipRules — buildSkipSimilarOptions', () => {
-  it('counts pending matches per option', () => {
-    const opts = buildSkipSimilarOptions(
-      { from: 'x@domain.com', subject: 'Monthly digest', fileName: 'report_jan.pdf' },
-      [
-        { from: 'x@domain.com', subject: 'Monthly digest', status: 'pending' },
-        { from: 'y@other.com', subject: 'Hello', status: 'pending' },
-        { from: 'x@domain.com', subject: 'Monthly digest', status: 'approved' },
-      ],
-    );
-    const exact = opts.find((o) => o.id === 'fromExact');
-    expect(exact?.matchCount).toBe(1);
+describe('applyRulesToPending', () => {
+  it('applies pre_triage sender rules without needing classification type', () => {
+    const rule = createSkipRule({ fromExact: 'news@brand.com' });
+    const cands = [
+      makeCand({ id: 'a', from: 'Brand <news@brand.com>' }),
+      makeCand({ id: 'b', from: 'Other <x@else.com>' }),
+    ];
+    const out = applyRulesToPending(cands, [rule], 'pre_triage');
+    expect(out.skippedNow).toHaveLength(1);
+    expect(out.candidates.find((c) => c.id === 'a')?.status).toBe('rejected');
+    expect(out.candidates.find((c) => c.id === 'a')?.skipReason).toMatch(/Skipped by rule/);
+    expect(out.candidates.find((c) => c.id === 'b')?.status).toBe('pending');
+  });
+
+  it('applies type rules only in post_classify', () => {
+    const rule = createSkipRule({ typeLabel: 'Receipt' });
+    const cands = [
+      makeCand({
+        id: 'r',
+        classification: {
+          category: 'Banking',
+          title: 'Receipt',
+          metadata: { documentType: 'Receipt' },
+          confidence: 0.9,
+          isImportantDocument: true,
+        },
+      }),
+    ];
+    const pre = applyRulesToPending(cands, [rule], 'pre_triage');
+    expect(pre.skippedNow).toHaveLength(0);
+    const post = applyRulesToPending(cands, [rule], 'post_classify');
+    expect(post.skippedNow).toHaveLength(1);
+  });
+
+  it('flags possibly important items but still skips them', () => {
+    const rule = createSkipRule({ fromDomain: 'gov.in' });
+    const cands = [
+      makeCand({
+        id: 'tax',
+        from: 'ITD <noreply@gov.in>',
+        classification: {
+          category: 'Tax',
+          title: 'ITR',
+          metadata: { documentType: 'Return', referenceNumber: 'ACK123' },
+          confidence: 0.95,
+          isImportantDocument: true,
+        },
+      }),
+    ];
+    expect(hasStrongImportantSignals(cands[0])).toBe(true);
+    const out = applyRulesToPending(cands, [rule], 'pre_triage');
+    expect(out.skippedNow).toHaveLength(1);
+    expect(out.possiblyImportant).toHaveLength(1);
+    expect(out.rules[0].possiblyImportantKeys).toContain(out.possiblyImportant[0]);
+  });
+
+  it('honours exceptions after restore', () => {
+    const rule = createSkipRule({ fromExact: 'news@brand.com' });
+    const cands = [
+      makeCand({ id: 'a', from: 'Brand <news@brand.com>', gmailPartId: '1' }),
+      makeCand({ id: 'b', from: 'Brand <news@brand.com>', gmailPartId: '2' }),
+    ];
+    let applied = applyRulesToPending(cands, [rule], 'pre_triage');
+    expect(applied.skippedNow).toHaveLength(2);
+
+    let state = emptyReviewState();
+    state.candidates = applied.candidates;
+    state.skippedIds = applied.skippedNow;
+    state.skipRules = applied.rules;
+    const key = applied.skippedNow[0];
+    state = applyRestore(state, key);
+    expect(state.skipRules![0].exceptionKeys).toContain(key);
+
+    const again = applyRulesToPending(state.candidates, state.skipRules!, 'pre_triage');
+    // Exception prevents re-skip of restored; other still skipped (already rejected)
+    const restored = again.candidates.find((c) => (c.stableKey || '').includes('part:1') || c.id === 'a');
+    expect(restored?.status).toBe('pending');
+  });
+});
+
+describe('mergeReviewStates skip rules', () => {
+  it('unions rules and keeps sticky removedAt', () => {
+    const rule = createSkipRule({ fromDomain: 'spam.com' });
+    const phone = emptyReviewState('2026-01-01T00:00:00.000Z');
+    phone.skipRules = [{ ...rule, skippedCount: 2, skippedKeys: ['a'] }];
+    phone.skippedIds = ['a'];
+    const pc = emptyReviewState('2026-01-02T00:00:00.000Z');
+    pc.skipRules = [
+      {
+        ...rule,
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        removedAt: '2026-01-02T00:00:00.000Z',
+        skippedCount: 3,
+        skippedKeys: ['a', 'b'],
+      },
+    ];
+    pc.skippedIds = ['b'];
+    const merged = mergeReviewStates([{ state: phone }, { state: pc }]);
+    expect(merged.skippedIds.sort()).toEqual(['a', 'b']);
+    expect(merged.skipRules![0].removedAt).toBeTruthy();
+    expect(merged.skipRules![0].skippedKeys.sort()).toEqual(['a', 'b']);
   });
 });

@@ -36,6 +36,7 @@ import {
   undoLastOrganize,
 } from '../../lib/organizeDrive';
 import { getCurrentVersion } from '../../lib/versioning';
+import { SkipRulesPanel, openReviewSkippedFilter } from '../../components/design/SkipRulesPanel';
 import { useVault } from '../../context/VaultContext';
 import { getDriveService } from '../../services/drive';
 import {
@@ -60,7 +61,17 @@ async function openExternal(url: string) {
 
 export default function SettingsScreen() {
   const { session, signOut, isMock } = useAuth();
-  const { documents, index, refresh, storageMode, setStorageMode } = useVault();
+  const {
+    documents,
+    index,
+    refresh,
+    storageMode,
+    setStorageMode,
+    skipRules,
+    pauseSkipRule,
+    removeSkipRule,
+    skippedAttachmentIds,
+  } = useVault();
   const { width } = useWindowDimensions();
   const [provider, setProvider] = useState<AiProviderId>('gemini');
   const [apiKey, setApiKey] = useState('');
@@ -168,6 +179,27 @@ export default function SettingsScreen() {
       <SafeAreaView style={styles.safe} edges={['top']}>
         <ScrollView contentContainerStyle={[styles.content, compact && styles.contentCompact]}>
           <SectionTitle title="Settings" subtitle="Account, AI providers, and storage mode." />
+
+          <View style={styles.card} testID="settings-skip-rules">
+            <Text style={styles.label}>Skip rules</Text>
+            <Text style={styles.meta}>
+              App-data rules that skip similar Review items. Synced in review-state.json — never
+              deletes Gmail or Drive mail.
+              {skippedAttachmentIds?.length
+                ? ` ${skippedAttachmentIds.length} skipped remembered.`
+                : ''}
+            </Text>
+            <View style={{ marginTop: spacing.sm }}>
+              <SkipRulesPanel
+                rules={skipRules || []}
+                onPause={(id, paused) => void pauseSkipRule(id, paused)}
+                onRemove={(id, restore) => void removeSkipRule(id, restore)}
+                onViewSkipped={() => {
+                  openReviewSkippedFilter();
+                }}
+              />
+            </View>
+          </View>
 
           {Platform.OS === 'web' && width < 900 ? (
             <View style={styles.card} testID="settings-pwa-card">

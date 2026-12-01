@@ -45,6 +45,7 @@ type ExtractedPart = {
   filename: string;
   mimeType: string;
   attachmentId: string;
+  partId?: string;
   size: number;
   contentDisposition?: string;
   contentId?: string;
@@ -86,7 +87,7 @@ function extractCidRefs(html: string): Set<string> {
   return refs;
 }
 
-function walkParts(part: MessagePart, acc: ExtractedPart[]) {
+function walkParts(part: MessagePart & { partId?: string }, acc: ExtractedPart[]) {
   if (part.filename && part.body?.attachmentId) {
     const disposition = headerValue(part.headers, 'Content-Disposition');
     const contentId = normalizeContentId(headerValue(part.headers, 'Content-ID'));
@@ -95,6 +96,7 @@ function walkParts(part: MessagePart, acc: ExtractedPart[]) {
       filename: part.filename,
       mimeType: part.mimeType || 'application/octet-stream',
       attachmentId: part.body.attachmentId,
+      partId: part.partId,
       size: part.body.size || 0,
       contentDisposition: disposition || undefined,
       contentId: contentId || undefined,
@@ -133,6 +135,7 @@ async function loadMessageAttachments(messageId: string): Promise<GmailAttachmen
     return {
       messageId: detail.id,
       attachmentId: att.attachmentId,
+      partId: att.partId,
       filename: att.filename,
       mimeType: att.mimeType,
       size: att.size,

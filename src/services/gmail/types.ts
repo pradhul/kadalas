@@ -1,6 +1,8 @@
 export interface GmailAttachmentMeta {
   messageId: string;
   attachmentId: string;
+  /** Gmail MIME partId — stable within a message (unlike attachmentId). */
+  partId?: string;
   filename: string;
   mimeType: string;
   size: number;

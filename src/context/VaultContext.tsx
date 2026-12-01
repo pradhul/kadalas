@@ -42,6 +42,15 @@ import { debounceIdle } from '../lib/asyncUtils';
 import { autoSkipDecorationCandidates } from '../lib/autoSkipDecorations';
 import { rekeyDemoVehicleSubjects } from '../lib/rekeyDemoSubjects';
 import { getActiveStageLabel } from '../lib/scanPipeline';
+import { applyRestore } from '../lib/reviewStateMerge';
+import {
+  applyRulesToPending,
+  createSkipRule,
+  describeRule,
+  SkipRule,
+  SkipRuleCriteria,
+  SkipSimilarOptionId,
+} from '../lib/skipRules';
 import { DEFAULT_STORAGE_MODE, StorageMode } from '../types/settings';
 import { settingsFromIndex, withVaultSettings } from '../lib/vaultSettings';
 import { useAuth } from './AuthContext';
@@ -87,6 +96,20 @@ interface VaultContextValue {
   rejectCandidate: (id: string) => Promise<void>;
   /** Restore a skipped item back to pending and remove from skipped-id set. */
   restoreSkippedCandidate: (id: string) => Promise<void>;
+  /** Skip-similar rules (app data, synced in review-state). */
+  skipRules: SkipRule[];
+  /** Create a rule from selected criteria, skip matching pending, return count skipped. */
+  skipSimilar: (
+    seedId: string,
+    optionIds: SkipSimilarOptionId[],
+  ) => Promise<{ rule: SkipRule; skippedCount: number; possiblyImportant: number }>;
+  /** Undo a just-created skip-similar rule and restore its items. */
+  undoSkipRule: (ruleId: string) => Promise<void>;
+  pauseSkipRule: (ruleId: string, paused: boolean) => Promise<void>;
+  updateSkipRule: (ruleId: string, criteria: SkipRuleCriteria) => Promise<void>;
+  removeSkipRule: (ruleId: string, restoreSkipped: boolean) => Promise<void>;
+  /** Count of items flagged possibly-important by rules. */
+  possiblyImportantSkippedCount: number;
   /** Patch a review candidate (AI detail cache, category override) — sync UI first. */
   patchScanCandidate: (id: string, patch: Partial<ScanCandidate>) => void;
   resolveAmbiguousSubject: (candidateId: string, subjectKey: string) => void;
@@ -168,9 +191,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   reviewRef.current = reviewState;
   const candidatesRef = useRef(lastScanCandidates);
   candidatesRef.current = lastScanCandidates;
-  const pendingPersist = useRef<{ candidates: ScanCandidate[]; skippedIds?: string[] } | null>(
-    null,
-  );
+  const pendingPersist = useRef<{
+    candidates: ScanCandidate[];
+    skippedIds?: string[];
+    skipRules?: SkipRule[];
+    restoredIds?: ReviewState['restoredIds'];
+  } | null>(null);
 
   const flushPersistReview = useCallback(async () => {
     const partial = pendingPersist.current;
@@ -191,6 +217,8 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       updatedAt: new Date().toISOString(),
       candidates: partial.candidates,
       skippedIds: uniqueSkipped,
+      restoredIds: partial.restoredIds ?? base.restoredIds ?? [],
+      skipRules: partial.skipRules ?? base.skipRules ?? [],
       lastSyncedAt: base.lastSyncedAt,
     };
     const saved = await saveReviewState(next);
@@ -198,6 +226,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     setReviewState(saved);
     setLastSyncedAt(saved.lastSyncedAt);
     getScanEngine().setSkippedAttachmentIds(saved.skippedIds);
+    getScanEngine().setSkipRules(saved.skipRules);
     return saved;
   }, []);
 
@@ -210,13 +239,23 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   );
 
   const persistReview = useCallback(
-    async (partial: { candidates: ScanCandidate[]; skippedIds?: string[] }, opts?: { flush?: boolean }) => {
+    async (
+      partial: {
+        candidates: ScanCandidate[];
+        skippedIds?: string[];
+        skipRules?: SkipRule[];
+        restoredIds?: ReviewState['restoredIds'];
+      },
+      opts?: { flush?: boolean },
+    ) => {
       pendingPersist.current = partial;
       // Keep local reviewRef candidates in sync immediately for subsequent merges
       reviewRef.current = {
         ...reviewRef.current,
         candidates: partial.candidates,
         skippedIds: partial.skippedIds ?? reviewRef.current.skippedIds,
+        skipRules: partial.skipRules ?? reviewRef.current.skipRules,
+        restoredIds: partial.restoredIds ?? reviewRef.current.restoredIds,
         updatedAt: new Date().toISOString(),
       };
       if (opts?.flush) {
@@ -263,6 +302,34 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     };
   }
 
+  function applySkipRulesToCandidates(
+    candidates: ScanCandidate[],
+    skippedIds: string[],
+    rules: SkipRule[] | undefined,
+  ) {
+    if (!rules?.length) {
+      return { candidates, skippedIds, skipRules: rules || [], changed: false };
+    }
+    let next = candidates;
+    let nextRules = rules;
+    const allSkipped: string[] = [];
+    for (const phase of ['pre_triage', 'post_classify'] as const) {
+      const applied = applyRulesToPending(next, nextRules, phase);
+      next = applied.candidates;
+      nextRules = applied.rules;
+      allSkipped.push(...applied.skippedNow);
+    }
+    if (!allSkipped.length) {
+      return { candidates: next, skippedIds, skipRules: nextRules, changed: false };
+    }
+    return {
+      candidates: next,
+      skippedIds: [...new Set([...skippedIds, ...allSkipped])],
+      skipRules: nextRules,
+      changed: true,
+    };
+  }
+
   const clearIndexSaveError = useCallback(() => setIndexSaveError(null), []);
 
   const refresh = useCallback(async () => {
@@ -297,6 +364,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       setReviewState(review);
       if (review.lastSyncedAt) setLastSyncedAt(review.lastSyncedAt);
       getScanEngine().setSkippedAttachmentIds(review.skippedIds);
+      getScanEngine().setSkipRules(review.skipRules);
 
       // Restore review queue; roll back false approvals; auto-skip email decorations
       if (review.candidates.length) {
@@ -348,6 +416,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       setReviewState(review);
       if (review.lastSyncedAt) setLastSyncedAt(review.lastSyncedAt);
       engine.setSkippedAttachmentIds(review.skippedIds);
+      engine.setSkipRules(review.skipRules);
 
       const s = await engine.hydrate();
       const vaultDocs = (await getDriveService().loadIndex().catch(() => null))?.documents ?? [];
@@ -384,20 +453,45 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       setScanJob({ ...state });
       let merged = mergeReviewCandidates(state.candidates, reviewRef.current);
       const auto = applyAutoSkip(merged, reviewRef.current.skippedIds);
-      merged = auto.candidates;
+      const ruled = applySkipRulesToCandidates(
+        auto.candidates,
+        auto.skippedIds,
+        reviewRef.current.skipRules,
+      );
+      merged = ruled.candidates;
       setLastScanCandidates(merged);
+      if (ruled.changed) {
+        reviewRef.current = {
+          ...reviewRef.current,
+          skipRules: ruled.skipRules,
+          skippedIds: ruled.skippedIds,
+        };
+      }
+      // Sync engine rules if classify path updated counts
+      const engineRules = getScanEngine().getSkipRules();
+      if (engineRules?.length) {
+        reviewRef.current = {
+          ...reviewRef.current,
+          skipRules: engineRules,
+        };
+      }
       setScanEngineRunning(engine.isRunning());
       // Flush review queue to Drive when the scan finishes (approve/skip persist immediately).
       if (state.stage === 'completed' || state.stage === 'cancelled') {
         void persistReview(
           {
             candidates: merged,
-            skippedIds: auto.skippedIds,
+            skippedIds: ruled.skippedIds,
+            skipRules: reviewRef.current.skipRules,
           },
           { flush: true },
         );
-      } else if (auto.changedIds.length) {
-        void persistReview({ candidates: merged, skippedIds: auto.skippedIds });
+      } else if (auto.changedIds.length || ruled.changed) {
+        void persistReview({
+          candidates: merged,
+          skippedIds: ruled.skippedIds,
+          skipRules: reviewRef.current.skipRules,
+        });
       }
     });
   }, [persistReview]);
@@ -417,6 +511,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     const t = setTimeout(() => {
       void getScanEngine().resume(index, {
         skippedAttachmentIds: reviewRef.current.skippedIds,
+        skipRules: reviewRef.current.skipRules,
       });
     }, delay + 50);
     return () => clearTimeout(t);
@@ -443,13 +538,55 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Vault not loaded from Google Drive — reconnect');
       }
       await clearScanJobState();
+      const { resolveIncrementalCursor } = await import('../lib/scanCursor');
+      const resolved =
+        options.mode === 'incremental'
+          ? resolveIncrementalCursor(index)
+          : { cursorIso: null as string | null, repaired: false, fromLegacy: false };
+      // Persist one-time 30-day rewind marker without advancing the cursor yet
+      if (resolved.repaired && !index.scanCursorRepaired) {
+        try {
+          const drive = getDriveService();
+          const patched = {
+            ...index,
+            scanCursorRepaired: true,
+            updatedAt: new Date().toISOString(),
+          };
+          await drive.saveIndex(patched);
+          setIndex(patched);
+          await saveIndexMirror(patched);
+        } catch {
+          /* non-fatal */
+        }
+      }
       await getScanEngine().start({
         mode: options.mode,
         lookbackDays: options.lookbackDays,
-        sinceIso: options.mode === 'incremental' ? index.lastScanAt : null,
+        sinceIso: options.mode === 'incremental' ? resolved.cursorIso : null,
         vaultIndex: index,
         mockQuotaAfter: options.mockQuotaAfter ?? (useMocks() ? 1 : undefined),
         skippedAttachmentIds: reviewRef.current.skippedIds,
+        skipRules: reviewRef.current.skipRules,
+        onGmailListingFinished: async (startedAtIso) => {
+          // Cursor = scan START time; approvals must never change this.
+          try {
+            const drive = getDriveService();
+            const fresh = await drive.loadIndex();
+            const { maxIso } = await import('../lib/scanCursor');
+            const next = {
+              ...fresh,
+              scanCursorAt: maxIso(fresh.scanCursorAt, startedAtIso) || startedAtIso,
+              lastScanAt: maxIso(fresh.lastScanAt, startedAtIso) || startedAtIso,
+              scanCursorRepaired: true,
+              updatedAt: new Date().toISOString(),
+            };
+            await drive.saveIndex(next);
+            setIndex(next);
+            await saveIndexMirror(next);
+          } catch {
+            /* non-fatal — next scan may re-list overlap */
+          }
+        },
       });
     },
     [index],
@@ -461,6 +598,26 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     }
     await getScanEngine().resume(index, {
       skippedAttachmentIds: reviewRef.current.skippedIds,
+      skipRules: reviewRef.current.skipRules,
+      onGmailListingFinished: async (startedAtIso) => {
+        try {
+          const drive = getDriveService();
+          const fresh = await drive.loadIndex();
+          const { maxIso } = await import('../lib/scanCursor');
+          const next = {
+            ...fresh,
+            scanCursorAt: maxIso(fresh.scanCursorAt, startedAtIso) || startedAtIso,
+            lastScanAt: maxIso(fresh.lastScanAt, startedAtIso) || startedAtIso,
+            scanCursorRepaired: true,
+            updatedAt: new Date().toISOString(),
+          };
+          await drive.saveIndex(next);
+          setIndex(next);
+          await saveIndexMirror(next);
+        } catch {
+          /* non-fatal */
+        }
+      },
     });
   }, [index]);
 
@@ -482,8 +639,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const runScan = useCallback(
     async (lookbackDays = 90) => {
       // First scan defaults to full mailbox (no after:); later runs are incremental.
+      const { readScanCursor } = await import('../lib/scanCursor');
       await startMailboxScan({
-        mode: index?.lastScanAt ? 'incremental' : 'full',
+        mode: readScanCursor(index) ? 'incremental' : 'full',
         lookbackDays,
       });
       return getScanEngine().getState()?.candidates ?? [];
@@ -577,11 +735,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
       if (flow.saved.length) {
         try {
+          // Approvals must NEVER advance scanCursorAt / lastScanAt — that silently
+          // skipped mail arriving between the last real scan and the approval.
           const drive = getDriveService();
           const fresh = latestIndex ?? (await drive.loadIndex());
           const next = {
             ...fresh,
-            lastScanAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
             settings: fresh.settings ?? index?.settings,
           };
@@ -645,13 +804,228 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const restoreSkippedCandidate = useCallback(
     async (id: string) => {
       const target = candidatesRef.current.find((c) => c.id === id);
-      const nextCandidates = candidatesRef.current.map((c) =>
-        c.id === id ? { ...c, status: 'pending' as const } : c,
+      if (!target) return;
+      const key = attachmentSkipKey(target);
+      const restored = applyRestore(reviewRef.current, key);
+      candidatesRef.current = restored.candidates;
+      setLastScanCandidates(restored.candidates);
+      setReviewState(restored);
+      reviewRef.current = restored;
+      await persistReview(
+        {
+          candidates: restored.candidates,
+          skippedIds: restored.skippedIds,
+          skipRules: restored.skipRules,
+          restoredIds: restored.restoredIds,
+        },
+        { flush: true },
       );
-      setLastScanCandidates(nextCandidates);
-      const key = target ? attachmentSkipKey(target) : null;
-      const skippedIds = reviewRef.current.skippedIds.filter((k) => k !== key);
-      await persistReview({ candidates: nextCandidates, skippedIds });
+    },
+    [persistReview],
+  );
+
+  const skipSimilar = useCallback(
+    async (seedId: string, optionIds: SkipSimilarOptionId[]) => {
+      const seed = candidatesRef.current.find((c) => c.id === seedId);
+      if (!seed) throw new Error('Item not found');
+      const { extractEmailAddress } = await import('../lib/gmailAddress');
+      const {
+        domainFromAddress,
+        normalizeToPattern,
+        typeLabelForCandidate,
+      } = await import('../lib/skipRules');
+
+      const criteria: SkipRuleCriteria = {};
+      for (const id of optionIds) {
+        if (id === 'fromExact') {
+          const email = extractEmailAddress(seed.from);
+          if (email) criteria.fromExact = email;
+        } else if (id === 'fromDomain') {
+          const d = domainFromAddress(seed.from);
+          if (d) criteria.fromDomain = d;
+        } else if (id === 'subjectPattern') {
+          const p = normalizeToPattern(seed.subject);
+          if (p) criteria.subjectPattern = p;
+        } else if (id === 'filenamePattern') {
+          const p = normalizeToPattern(seed.fileName);
+          if (p) criteria.filenamePattern = p;
+        } else if (id === 'typeLabel') {
+          criteria.typeLabel = typeLabelForCandidate(seed);
+        }
+      }
+      if (!Object.keys(criteria).length) throw new Error('No skip criteria selected');
+
+      const rule = createSkipRule(criteria);
+      const phase = criteria.typeLabel ? 'post_classify' : 'pre_triage';
+      // Ensure seed is pending so it gets skipped with the batch
+      const withSeed = candidatesRef.current.map((c) =>
+        c.id === seedId && c.status === 'approved' ? c : c,
+      );
+      const applied = applyRulesToPending(
+        withSeed,
+        [...(reviewRef.current.skipRules || []), rule],
+        phase,
+      );
+      // Also apply the other phase if combined criteria need both — type-only rules
+      // already handled; pre rules without type handled. Combined with type ran post.
+      let candidates = applied.candidates;
+      let rules = applied.rules;
+      let skippedNow = applied.skippedNow;
+      let possiblyImportant = applied.possiblyImportant;
+
+      if (!criteria.typeLabel) {
+        // already pre
+      } else if (Object.keys(criteria).some((k) => k !== 'typeLabel')) {
+        // Combined with type: post_classify already matched both
+      }
+
+      // Force-skip seed even if status was odd
+      const seedKey = attachmentSkipKey(seed);
+      if (!skippedNow.includes(seedKey)) {
+        candidates = candidates.map((c) =>
+          c.id === seedId
+            ? {
+                ...c,
+                status: 'rejected' as const,
+                skipReason: `Skipped by rule: ${rule.description}`,
+                skipRuleId: rule.id,
+              }
+            : c,
+        );
+        skippedNow = [...skippedNow, seedKey];
+        rules = rules.map((r) =>
+          r.id === rule.id
+            ? {
+                ...r,
+                skippedKeys: [...new Set([...(r.skippedKeys || []), seedKey])],
+                skippedCount: [...new Set([...(r.skippedKeys || []), seedKey])].length,
+              }
+            : r,
+        );
+      }
+
+      const skippedIds = [...new Set([...reviewRef.current.skippedIds, ...skippedNow])];
+      candidatesRef.current = candidates;
+      setLastScanCandidates(candidates);
+      await persistReview(
+        { candidates, skippedIds, skipRules: rules },
+        { flush: true },
+      );
+      const live = rules.find((r) => r.id === rule.id) || rule;
+      return {
+        rule: live,
+        skippedCount: skippedNow.length,
+        possiblyImportant: possiblyImportant.length,
+      };
+    },
+    [persistReview],
+  );
+
+  const undoSkipRule = useCallback(
+    async (ruleId: string) => {
+      const rule = (reviewRef.current.skipRules || []).find((r) => r.id === ruleId);
+      if (!rule) return;
+      let state = reviewRef.current;
+      for (const key of rule.skippedKeys || []) {
+        state = applyRestore(state, key);
+      }
+      const skipRules = (state.skipRules || []).map((r) =>
+        r.id === ruleId
+          ? { ...r, removedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : r,
+      );
+      state = { ...state, skipRules };
+      candidatesRef.current = state.candidates;
+      setLastScanCandidates(state.candidates);
+      setReviewState(state);
+      reviewRef.current = state;
+      await persistReview(
+        {
+          candidates: state.candidates,
+          skippedIds: state.skippedIds,
+          skipRules: state.skipRules,
+          restoredIds: state.restoredIds,
+        },
+        { flush: true },
+      );
+    },
+    [persistReview],
+  );
+
+  const pauseSkipRule = useCallback(
+    async (ruleId: string, paused: boolean) => {
+      const now = new Date().toISOString();
+      let skipRules = (reviewRef.current.skipRules || []).map((r) =>
+        r.id === ruleId ? { ...r, paused, updatedAt: now } : r,
+      );
+      let candidates = reviewRef.current.candidates;
+      let skippedIds = reviewRef.current.skippedIds;
+      if (!paused) {
+        // Resuming: apply to existing pending
+        const phase = skipRules.find((r) => r.id === ruleId)?.criteria.typeLabel
+          ? 'post_classify'
+          : 'pre_triage';
+        const applied = applyRulesToPending(candidates, skipRules, phase);
+        candidates = applied.candidates;
+        skipRules = applied.rules;
+        skippedIds = [...new Set([...skippedIds, ...applied.skippedNow])];
+        candidatesRef.current = candidates;
+        setLastScanCandidates(candidates);
+      }
+      await persistReview({ candidates, skippedIds, skipRules }, { flush: true });
+    },
+    [persistReview],
+  );
+
+  const updateSkipRule = useCallback(
+    async (ruleId: string, criteria: SkipRuleCriteria) => {
+      const now = new Date().toISOString();
+      const skipRules = (reviewRef.current.skipRules || []).map((r) =>
+        r.id === ruleId
+          ? { ...r, criteria, description: describeRule(criteria), updatedAt: now }
+          : r,
+      );
+      await persistReview(
+        {
+          candidates: reviewRef.current.candidates,
+          skippedIds: reviewRef.current.skippedIds,
+          skipRules,
+        },
+        { flush: true },
+      );
+    },
+    [persistReview],
+  );
+
+  const removeSkipRule = useCallback(
+    async (ruleId: string, restoreSkipped: boolean) => {
+      const rule = (reviewRef.current.skipRules || []).find((r) => r.id === ruleId);
+      if (!rule) return;
+      let state = reviewRef.current;
+      if (restoreSkipped) {
+        for (const key of rule.skippedKeys || []) {
+          state = applyRestore(state, key);
+        }
+      }
+      const skipRules = (state.skipRules || []).map((r) =>
+        r.id === ruleId
+          ? { ...r, removedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : r,
+      );
+      state = { ...state, skipRules };
+      candidatesRef.current = state.candidates;
+      setLastScanCandidates(state.candidates);
+      setReviewState(state);
+      reviewRef.current = state;
+      await persistReview(
+        {
+          candidates: state.candidates,
+          skippedIds: state.skippedIds,
+          skipRules: state.skipRules,
+          restoredIds: state.restoredIds,
+        },
+        { flush: true },
+      );
     },
     [persistReview],
   );
@@ -782,6 +1156,14 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const reviewStats = useMemo(() => reviewCounts(lastScanCandidates), [lastScanCandidates]);
 
+  const possiblyImportantSkippedCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const r of reviewState.skipRules || []) {
+      for (const k of r.possiblyImportantKeys || []) keys.add(k);
+    }
+    return keys.size;
+  }, [reviewState.skipRules]);
+
   const scanProgressSlice = useMemo(
     () => ({
       scanJob,
@@ -821,6 +1203,13 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       approveCandidates,
       rejectCandidate,
       restoreSkippedCandidate,
+      skipRules: (reviewState.skipRules || []).filter((r) => !r.removedAt),
+      skipSimilar,
+      undoSkipRule,
+      pauseSkipRule,
+      updateSkipRule,
+      removeSkipRule,
+      possiblyImportantSkippedCount,
       patchScanCandidate,
       resolveAmbiguousSubject,
       syncDocument,
@@ -857,6 +1246,13 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       approveCandidates,
       rejectCandidate,
       restoreSkippedCandidate,
+      reviewState.skipRules,
+      skipSimilar,
+      undoSkipRule,
+      pauseSkipRule,
+      updateSkipRule,
+      removeSkipRule,
+      possiblyImportantSkippedCount,
       patchScanCandidate,
       resolveAmbiguousSubject,
       syncDocument,

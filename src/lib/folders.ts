@@ -66,12 +66,17 @@ export function normalizeCategory(raw: string | undefined | null): VaultCategory
       test: /bajaj\s*allianz|hdfc\s*ergo|icici\s*lombard|acko|digit\s*insur|go\s*digit|new\s*india|national\s*insur/i,
       category: 'Insurance/Vehicle',
     },
+    // Medical reports / labs (personal senders) — before health insurance
+    {
+      test: /health\s*report|lab\s*report|blood\s*test|lab\s*result|diagnostic|pathology|radiology|prescription|discharge\s*summary|medical\s*report|hospital\s*report|\bapollo\b|\bfortis\b|\bmanipal\b|\bnarayana\b|\bthyrocare\b|\blal\s*path/,
+      category: 'Health/Medical',
+    },
     { test: /mediassist|health\s*insur|cashless|hospitalization|mediclaim/, category: 'Insurance/Health' },
-    { test: /prescription|lab\s*report|discharge\s*summary|diagnostic|pathology|radiology/, category: 'Insurance/Health' },
-    { test: /health|medical|dental|hospital/, category: 'Insurance/Health' },
+    { test: /health\s*insur|medical\s*insur|dental\s*insur/, category: 'Insurance/Health' },
     { test: /home.?owner|home.?insur|property.?insur|contents|house\s*insur/, category: 'Insurance/Home' },
     { test: /life.?insur|term\s*plan|term\s*life|lic\s*policy/, category: 'Insurance/Life' },
-    { test: /insur/, category: 'Insurance/Health' },
+    { test: /\binsur/, category: 'Insurance/Health' },
+    { test: /\bmedical\b|\bhospital\b|\bdental\b|\bclinic\b/, category: 'Health/Medical' },
   // Banking & credit
   {
     test: /federal\s*bank|bank\s*of\s*baroda|\bbob\b|hdfc|state\s*bank|\bsbi\b|icici|axis\s*bank|kotak|yes\s*bank|indusind|canara\s*bank|punjab\s*national|\bpnb\b/,

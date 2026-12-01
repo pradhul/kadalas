@@ -1,8 +1,13 @@
-# Kadalas v0.2.3
+# Kadalas v0.2.4
 
-## Installable PWA
-Kadalas on the web is now installable: manifest + icons, production service worker (offline app shell), Install app / Home banner, and Google sign-in fallback for standalone mode.
+## Scan cursor, stable skips, Skip similar
 
-**Build:** `npm run build:web` → `dist/` (includes `_redirects`, `_headers`, stamped `sw.js`).
+- Incremental scans no longer miss same-day mail: independent `scanCursorAt`, `after:<epoch>` + 48h overlap, Approvals never advance the cursor, Rescan last 30 days.
+- Skipped attachments stay skipped across rescans via stable keys; `review-state.json` union-merges across devices (tombstones for restores).
+- **Skip similar…** on Review (Shift+S): sender / domain / subject / filename / type with live counts; Settings → Skip rules to pause, view, or remove. Never deletes Gmail or Drive mail.
+
+**Build:** `npm run build:web` → `dist/`
 
 Bundle: `/opt/cursor/artifacts/kadalas.bundle`
+
+Screenshots: `docs/screenshots/screenshot-skip-similar-menu.png`, `docs/screenshots/screenshot-skip-rules.png`

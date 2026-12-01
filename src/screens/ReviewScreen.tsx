@@ -15,6 +15,7 @@ import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ConfidenceBadge } from '../components/design/badges';
 import { EmailPane } from '../components/design/EmailPane';
+import { SkipSimilarMenu } from '../components/design/SkipSimilarMenu';
 import { UndoToast } from '../components/design/UndoToast';
 import { Banner, Button, Screen } from '../components/ui';
 import { colors, layout, radii, spacing, typography } from '../constants/theme';
@@ -26,6 +27,7 @@ import { confidenceBand } from '../lib/reviewLabels';
 import { filterCandidatesByQuery, pendingApprovable } from '../lib/reviewSearch';
 import { approveExplainer, toastApprovedMessage } from '../lib/storageCopy';
 import { categoryLabel } from '../lib/folders';
+import type { SkipSimilarOptionId } from '../lib/skipRules';
 import { MOCK_SCAN_CANDIDATES } from '../mocks/data';
 import { isDemoEntryAllowed } from '../services/config';
 import type { ScanCandidate, VaultCategory } from '../types/document';
@@ -33,6 +35,7 @@ import { VAULT_CATEGORIES } from '../types/document';
 
 type ToastState =
   | { kind: 'skip'; id: string; fileName: string }
+  | { kind: 'skip_similar'; ruleId: string; count: number }
   | { kind: 'approve'; id: string; message: string }
   | null;
 
@@ -48,6 +51,10 @@ export default function ReviewScreen() {
     approveCandidates,
     rejectCandidate,
     restoreSkippedCandidate,
+    skipSimilar,
+    undoSkipRule,
+    possiblyImportantSkippedCount,
+    skippedAttachmentIds,
     patchScanCandidate,
     seedScanCandidates,
     reviewStats,
@@ -154,6 +161,34 @@ export default function ReviewScreen() {
     [rejectCandidate],
   );
 
+  const handleSkipSimilar = useCallback(
+    async (c: ScanCandidate, optionIds: SkipSimilarOptionId[]) => {
+      if (inFlight.current.has(c.id)) return;
+      inFlight.current.add(c.id);
+      setBusyId(c.id);
+      try {
+        const result = await skipSimilar(c.id, optionIds);
+        showToast({
+          kind: 'skip_similar',
+          ruleId: result.rule.id,
+          count: result.skippedCount,
+        });
+      } finally {
+        inFlight.current.delete(c.id);
+        setBusyId(null);
+      }
+    },
+    [skipSimilar],
+  );
+
+  const pendingForMenu = useMemo(
+    () =>
+      lastScanCandidates.filter(
+        (c) => c.status === 'pending' || c.status === 'needs_subject_confirm',
+      ),
+    [lastScanCandidates],
+  );
+
   // Keyboard shortcuts (web)
   useEffect(() => {
     if (Platform.OS !== 'web' || !desktop) return;
@@ -172,6 +207,13 @@ export default function ReviewScreen() {
       } else if ((e.key === 'a' || e.key === 'A') && selected) {
         e.preventDefault();
         void handleApprove(selected);
+      } else if (e.shiftKey && (e.key === 's' || e.key === 'S') && selected) {
+        e.preventDefault();
+        // Open skip-similar by synthesizing a click on the expanded menu trigger
+        const el = document.querySelector(
+          `[data-testid="skip-similar-trigger-${selected.id}"]`,
+        ) as HTMLElement | null;
+        el?.click();
       } else if ((e.key === 's' || e.key === 'S') && selected) {
         e.preventDefault();
         void handleSkip(selected);
@@ -182,11 +224,25 @@ export default function ReviewScreen() {
         e.preventDefault();
         void restoreSkippedCandidate(toast.id);
         setToast(null);
+      } else if ((e.key === 'u' || e.key === 'U') && toast?.kind === 'skip_similar') {
+        e.preventDefault();
+        void undoSkipRule(toast.ruleId);
+        setToast(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [desktop, visible, selectedId, selected, handleApprove, handleSkip, toast, restoreSkippedCandidate]);
+  }, [
+    desktop,
+    visible,
+    selectedId,
+    selected,
+    handleApprove,
+    handleSkip,
+    toast,
+    restoreSkippedCandidate,
+    undoSkipRule,
+  ]);
 
   const stats = reviewStats || { toReview: 0, approved: 0, skipped: 0 };
 
@@ -209,7 +265,16 @@ export default function ReviewScreen() {
               <Text style={styles.title}>Review found documents</Text>
               <Text style={styles.sub}>
                 {stats.toReview} to review · {stats.approved} approved · {stats.skipped} skipped
+                {skippedAttachmentIds?.length
+                  ? ` · ${skippedAttachmentIds.length} skipped remembered`
+                  : ''}
               </Text>
+              {possiblyImportantSkippedCount > 0 ? (
+                <Banner tone="warn">
+                  {possiblyImportantSkippedCount} possibly important items skipped by rules — show
+                  skipped to review.
+                </Banner>
+              ) : null}
               <View style={styles.explainer} testID="review-explainer">
                 <Text style={styles.explainerText}>{approveExplainer(storageMode)}</Text>
               </View>
@@ -331,9 +396,22 @@ export default function ReviewScreen() {
                           <Pressable onPress={() => void handleSkip(c)}>
                             <Text style={styles.miniSkip}>Skip</Text>
                           </Pressable>
+                          <SkipSimilarMenu
+                            seed={c}
+                            pending={pendingForMenu}
+                            compact
+                            testID={`skip-similar-trigger-${c.id}`}
+                            onConfirm={(ids) => void handleSkipSimilar(c, ids)}
+                          />
                         </View>
                       ) : (
-                        <Text style={styles.meta}>{skipped ? 'Skipped' : 'Approved'}</Text>
+                        <Text style={styles.meta}>
+                          {skipped
+                            ? c.skipReason?.startsWith('Skipped by rule:')
+                              ? c.skipReason
+                              : 'Skipped'
+                            : 'Approved'}
+                        </Text>
                       )}
                     </Pressable>
                   );
@@ -406,11 +484,18 @@ export default function ReviewScreen() {
                     )}
 
                     {skipped ? (
-                      <Button
-                        title="Restore"
-                        variant="secondary"
-                        onPress={() => void restoreSkippedCandidate(c.id)}
-                      />
+                      <View style={{ gap: spacing.sm }}>
+                        {c.skipReason ? (
+                          <Text style={styles.meta} testID="skip-rule-label">
+                            {c.skipReason}
+                          </Text>
+                        ) : null}
+                        <Button
+                          title="Restore"
+                          variant="secondary"
+                          onPress={() => void restoreSkippedCandidate(c.id)}
+                        />
+                      </View>
                     ) : (
                       <View style={styles.cardActions}>
                         <Button
@@ -422,6 +507,12 @@ export default function ReviewScreen() {
                           title={desktop ? 'Skip [S]' : 'Skip'}
                           variant="secondary"
                           onPress={() => void handleSkip(c)}
+                        />
+                        <SkipSimilarMenu
+                          seed={c}
+                          pending={pendingForMenu}
+                          testID={`skip-similar-trigger-${c.id}`}
+                          onConfirm={(ids) => void handleSkipSimilar(c, ids)}
                         />
                         <Button
                           title="Ask AI"
@@ -461,7 +552,9 @@ export default function ReviewScreen() {
 
             {desktop ? (
               <View style={styles.kbdBar} testID="review-kbd-bar">
-                <Text style={styles.kbdText}>J/K next · A approve · S skip · E email · U undo</Text>
+                <Text style={styles.kbdText}>
+                  J/K next · A approve · S skip · Shift+S similar · E email · U undo
+                </Text>
               </View>
             ) : null}
           </View>
@@ -507,10 +600,17 @@ export default function ReviewScreen() {
           message={
             toast?.kind === 'skip'
               ? `Skipped ${toast.fileName}`
-              : toast?.message || ''
+              : toast?.kind === 'skip_similar'
+                ? `Skipped ${toast.count} similar`
+                : toast?.message || ''
           }
           onUndo={
-            toast?.kind === 'skip'
+            toast?.kind === 'skip_similar'
+              ? () => {
+                  void undoSkipRule(toast.ruleId);
+                  setToast(null);
+                }
+              : toast?.kind === 'skip'
               ? () => {
                   void restoreSkippedCandidate(toast.id);
                   setToast(null);

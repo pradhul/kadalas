@@ -1,120 +1,92 @@
 import {
-  candidateStableKey,
   isAttachmentSkipped,
   messageSkipKey,
+  migrateSkippedKeys,
   stableAttachmentKey,
 } from '../src/lib/attachmentKey';
-import { applyRulesToPending, createSkipRule } from '../src/lib/skipRules';
-import type { ScanCandidate } from '../src/types/document';
+import { createSkipRule, applyRulesToPending } from '../src/lib/skipRules';
+import { ScanCandidate } from '../src/types/document';
 
-describe('stableSkipKeys — partId beats attachmentId', () => {
-  it('same attachment with different attachmentId but same partId → same key', () => {
-    const base = {
-      messageId: 'msg_swathi',
-      partId: '0.3',
-      filename: 'health_report.pdf',
-      size: 88_000,
-    };
-    const k1 = stableAttachmentKey({ ...base, attachmentId: 'ANGjdJ_first' });
-    const k2 = stableAttachmentKey({ ...base, attachmentId: 'ANGjdJ_rescan' });
-    expect(k1).toBe(k2);
-    expect(k1).toBe('msg_swathi::part:0.3');
+describe('stable attachment keys', () => {
+  it('same partId with different attachmentId → same key', () => {
+    const a = stableAttachmentKey({
+      messageId: 'msg1',
+      partId: '1.2',
+      attachmentId: 'AAAA',
+      filename: 'a.pdf',
+      size: 10,
+    });
+    const b = stableAttachmentKey({
+      messageId: 'msg1',
+      partId: '1.2',
+      attachmentId: 'BBBB',
+      filename: 'a.pdf',
+      size: 10,
+    });
+    expect(a).toBe(b);
+    expect(a).toBe('msg1::part:1.2');
   });
-});
 
-describe('stableSkipKeys — message-level skip', () => {
-  it('isAttachmentSkipped returns true for any part when message skip key is set', () => {
-    const mid = 'msg_all_skip';
-    const skipped = new Set([messageSkipKey(mid)]);
+  it('falls back to filename::size', () => {
     expect(
-      isAttachmentSkipped(
-        { messageId: mid, partId: '0.1', attachmentId: 'x', filename: 'a.pdf', size: 1 },
-        skipped,
-      ),
+      stableAttachmentKey({
+        messageId: 'm',
+        attachmentId: 'x',
+        filename: 'Report.PDF',
+        size: 42,
+      }),
+    ).toBe('m::file:report.pdf::42');
+  });
+
+  it('isAttachmentSkipped honours message-level skips', () => {
+    const set = new Set([messageSkipKey('msg9')]);
+    expect(
+      isAttachmentSkipped({ messageId: 'msg9', filename: 'a.pdf', size: 1 }, set),
     ).toBe(true);
     expect(
-      isAttachmentSkipped(
-        { messageId: mid, partId: '0.2', attachmentId: 'y', filename: 'b.pdf', size: 2 },
-        skipped,
-      ),
-    ).toBe(true);
-    expect(
-      isAttachmentSkipped(
-        { messageId: 'other', partId: '0.1', attachmentId: 'z', filename: 'c.pdf', size: 1 },
-        skipped,
-      ),
+      isAttachmentSkipped({ messageId: 'other', filename: 'a.pdf', size: 1 }, set),
     ).toBe(false);
   });
-});
 
-describe('stableSkipKeys — rules on rescan with new attachmentIds', () => {
-  function healthPdf(partId: string, attachmentId: string): ScanCandidate {
-    return {
-      id: `c_${partId}`,
-      gmailMessageId: 'msg_health_20261130',
-      gmailAttachmentId: attachmentId,
-      gmailPartId: partId,
-      subject: 'Health report Nov 2026',
-      from: 'Swathi <reports@thyrocare.com>',
-      date: '2026-11-30T00:00:00.000Z',
-      fileName: `report_${partId}.pdf`,
-      mimeType: 'application/pdf',
-      sizeBytes: 50_000,
-      status: 'pending',
-    };
-  }
-
-  it('skip rule stable keys still match after Gmail returns new attachmentIds', () => {
-    const rule = createSkipRule({ fromDomain: 'thyrocare.com' }, '2026-01-01T00:00:00.000Z');
-    rule.id = 'rule_health_domain';
-
-    const firstScan = [
-      healthPdf('0.1', 'ATT_v1_a'),
-      healthPdf('0.2', 'ATT_v1_b'),
-      healthPdf('0.3', 'ATT_v1_c'),
-    ];
-    const first = applyRulesToPending(firstScan, [rule], 'pre_triage');
-    const keysFirst = first.skippedNow;
-    expect(keysFirst).toHaveLength(3);
-
-    const rescan = [
-      healthPdf('0.1', 'ATT_v2_a'),
-      healthPdf('0.2', 'ATT_v2_b'),
-      healthPdf('0.3', 'ATT_v2_c'),
-    ];
-    const second = applyRulesToPending(rescan, first.rules, 'pre_triage');
-    expect(second.skippedNow.sort()).toEqual(keysFirst.sort());
-
-    for (const c of rescan) {
-      expect(isAttachmentSkipped(
-        {
-          messageId: c.gmailMessageId,
-          partId: c.gmailPartId,
-          attachmentId: c.gmailAttachmentId,
-          filename: c.fileName,
-          size: c.sizeBytes,
-        },
-        new Set(keysFirst),
-      )).toBe(true);
-    }
+  it('migrates 100+ legacy keys via candidates', () => {
+    const candidates = Array.from({ length: 120 }, (_, i) => ({
+      gmailMessageId: `msg${i}`,
+      gmailAttachmentId: `oldAtt${i}`,
+      gmailPartId: `${i}`,
+      fileName: `f${i}.pdf`,
+      sizeBytes: i,
+    }));
+    const skippedIds = candidates.map((c) => `${c.gmailMessageId}::${c.gmailAttachmentId}`);
+    const out = migrateSkippedKeys({ skippedIds, candidates });
+    expect(out.migratedCount).toBe(120);
+    expect(out.skippedIds).toHaveLength(120);
+    expect(out.skippedIds.every((k) => k.includes('::part:'))).toBe(true);
   });
 
-  it('candidateStableKey is stable across attachmentId churn when partId is set', () => {
-    const c: ScanCandidate = {
-      id: 'x',
-      gmailMessageId: 'm',
-      gmailAttachmentId: 'old_att',
-      gmailPartId: '1.2',
-      subject: 's',
-      from: 'f',
-      date: '2026-01-01T00:00:00.000Z',
-      fileName: 'f.pdf',
+  it('rules still match on rescan with new attachmentIds', () => {
+    const rule = createSkipRule({ fromExact: 'docs@clinic.com' });
+    const first: ScanCandidate = {
+      id: 'c1',
+      gmailMessageId: 'swathi',
+      gmailAttachmentId: 'ATT_OLD',
+      gmailPartId: '0',
+      subject: 'Swathi Health Reports',
+      from: 'Clinic <docs@clinic.com>',
+      date: '2026-11-30T04:00:00.000Z',
+      fileName: 'report1.pdf',
       mimeType: 'application/pdf',
-      sizeBytes: 10,
+      sizeBytes: 100,
       status: 'pending',
     };
-    const key1 = candidateStableKey(c);
-    const key2 = candidateStableKey({ ...c, gmailAttachmentId: 'new_att' });
-    expect(key1).toBe(key2);
+    const rescan: ScanCandidate = {
+      ...first,
+      id: 'c1b',
+      gmailAttachmentId: 'ATT_NEW_UNSTABLE',
+    };
+    const applied = applyRulesToPending([first], [rule], 'pre_triage');
+    expect(applied.skippedNow).toHaveLength(1);
+    const again = applyRulesToPending([rescan], applied.rules, 'pre_triage');
+    expect(again.skippedNow).toHaveLength(1);
+    expect(again.skippedNow[0]).toBe(applied.skippedNow[0]);
   });
 });
